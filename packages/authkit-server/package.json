@@ -135,7 +135,7 @@
   "devDependencies": {
     "@adonis-agora/authkit-react": "workspace:*",
     "@adonis-agora/durable": "0.60.1",
-    "@adonis-agora/telescope": "0.27.1",
+    "@adonis-agora/telescope": "0.28.0",
     "@adonisjs/ally": "catalog:adonis",
     "@adonisjs/auth": "catalog:adonis",
     "@adonisjs/core": "catalog:adonis",
