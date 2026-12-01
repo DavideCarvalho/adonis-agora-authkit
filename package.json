@@ -23,7 +23,7 @@
     "check:package": "node scripts/check-package.mjs"
   },
   "devDependencies": {
-    "@adonisjs/assembler": "8.6.0",
+    "@adonisjs/assembler": "8.6.1",
     "@adonisjs/inertia": "catalog:adonis",
     "@adonisjs/tsconfig": "2.0.0",
     "@arethetypeswrong/cli": "0.18.5",
