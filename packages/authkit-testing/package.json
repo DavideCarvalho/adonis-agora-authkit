@@ -48,7 +48,7 @@
   },
   "dependencies": {
     "@adonis-agora/authkit-core": "workspace:*",
-    "jose": "6.2.18"
+    "jose": "6.3.1"
   },
   "devDependencies": {
     "@adonis-agora/authkit-client": "workspace:*",
@@ -56,7 +56,7 @@
     "@japa/assert": "catalog:",
     "@japa/runner": "catalog:",
     "@poppinss/ts-exec": "catalog:",
-    "@tanstack/intent": "0.5.6",
+    "@tanstack/intent": "0.5.7",
     "@types/node": "catalog:adonis",
     "typescript": "catalog:frontend"
   }
