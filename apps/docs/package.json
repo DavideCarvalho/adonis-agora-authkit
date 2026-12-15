@@ -10,11 +10,11 @@
     "postinstall": "fumadocs-mdx"
   },
   "dependencies": {
-    "fumadocs-core": "16.18.3",
-    "fumadocs-mdx": "15.5.3",
-    "fumadocs-ui": "16.18.3",
+    "fumadocs-core": "16.20.5",
+    "fumadocs-mdx": "15.6.6",
+    "fumadocs-ui": "16.20.5",
     "lucide-react": "catalog:frontend",
-    "next": "16.4.6",
+    "next": "16.5.1",
     "react": "catalog:frontend",
     "react-dom": "catalog:frontend"
   },
@@ -24,7 +24,7 @@
     "@types/node": "catalog:adonis",
     "@types/react": "catalog:frontend",
     "@types/react-dom": "catalog:frontend",
-    "postcss": "8.5.33",
+    "postcss": "8.5.35",
     "tailwindcss": "catalog:frontend",
     "typescript": "catalog:frontend"
   }
