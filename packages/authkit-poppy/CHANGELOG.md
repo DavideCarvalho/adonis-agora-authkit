@@ -1,5 +1,11 @@
 # @adonis-agora/authkit-poppy
 
+## 1.0.2
+
+### Patch Changes
+
+- [#603](https://github.com/DavideCarvalho/adonis-agora-authkit/pull/603) [`7dcce9e`](https://github.com/DavideCarvalho/adonis-agora-authkit/commit/7dcce9e70c83178160df29b86fd9815164e9fa9c) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - chore(deps): refresh dependency versions within patch/minor ranges.
+
 ## 1.0.1
 
 ### Patch Changes
