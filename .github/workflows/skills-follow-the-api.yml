@@ -95,7 +95,7 @@ jobs:
         uses: pullfrog/pullfrog@v0.1.148
         with:
           prompt_file: .skills-prompt.txt
-          model: opencode-go/muse-spark-1.3-contributor
+          model: opencode-go/deepseek-v4.1-flash
           push: restricted
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
