@@ -1,5 +1,11 @@
 # @adonis-agora/authkit-server
 
+## 1.2.0
+
+### Minor Changes
+
+- [#611](https://github.com/DavideCarvalho/adonis-agora-authkit/pull/611) [`12b205e`](https://github.com/DavideCarvalho/adonis-agora-authkit/commit/12b205ea530811f5f011a95b4b621310f6192061) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - Support `sendEmail: false` and `redirectTo` on invited/provisioned user creation (`AdminUsersService.create`, `POST /users`, and SDK `users.create`), returning `inviteUrl` when `sendEmail: false`. Validate post-reset `?redirect=` against same-origin paths and registered OIDC client origins, and mark `emailVerifiedAt` when consuming a password reset/invite token.
+
 ## 1.1.1
 
 ### Patch Changes
