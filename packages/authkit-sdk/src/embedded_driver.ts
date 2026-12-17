@@ -289,11 +289,17 @@ export async function createEmbeddedAuthkit(opts: EmbeddedOptions): Promise<Auth
             name: input.name ?? null,
             password: input.password ?? null,
             invite: input.invite === true,
+            sendEmail: input.sendEmail ?? true,
+            redirectTo: input.redirectTo ?? null,
           },
           ACTOR,
         );
         if (!result.ok) throw new Error('Já existe uma conta com este e-mail.');
-        return { ...(await userDto(result.account)), invited: result.invited };
+        return {
+          ...(await userDto(result.account)),
+          invited: result.invited,
+          ...(result.inviteUrl ? { inviteUrl: result.inviteUrl } : {}),
+        };
       },
       async update(id: string, input: UpdateUserInput): Promise<AuthkitUser> {
         const account = await cfg.accountStore.findById(id);

@@ -54,6 +54,51 @@ const authMethod = vine.enum(['client_secret_basic', 'client_secret_post', 'none
  */
 const URL_OPTS = { require_protocol: true, require_tld: false, protocols: ['http', 'https'] };
 
+/** Caracteres de controle e `\` (normalizados pelo parser de URL para `//`). */
+function hasUnsafeUrlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || value[i] === '\\') return true;
+  }
+  return false;
+}
+
+/**
+ * Regra do `redirectTo` do convite/reset: aceita path relativo same-origin (`/foo`,
+ * nunca `//`) ou URL `http(s)` absoluta; a origem concreta é conferida de novo no
+ * `GET/POST /auth/reset-password` (issuer/`mail.origin` ou `redirect_uri` de client).
+ */
+const resetRedirectRule = vine.createRule((value, _options, field) => {
+  if (typeof value !== 'string') return;
+  const trimmed = value.trim();
+  const invalid = () =>
+    field.report('The {{ field }} field must be a safe redirect URL', 'resetRedirect', field);
+  if (!trimmed || trimmed.length > 2048 || hasUnsafeUrlChars(trimmed)) {
+    invalid();
+    return;
+  }
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//')) {
+      invalid();
+      return;
+    }
+    try {
+      const base = new URL('https://same-origin.invalid');
+      const resolved = new URL(trimmed, base);
+      if (resolved.origin !== base.origin || resolved.pathname.startsWith('//')) invalid();
+    } catch {
+      invalid();
+    }
+    return;
+  }
+  try {
+    const target = new URL(trimmed);
+    if (target.protocol !== 'http:' && target.protocol !== 'https:') invalid();
+  } catch {
+    invalid();
+  }
+});
+
 /**
  * Regra de redirect URI ciente do `applicationType` do MESMO payload (RFC 8252):
  * client web continua restrito a http/https (L10); client nativo aceita esquema
@@ -249,6 +294,8 @@ export const adminUserCreateValidator = vine.compile(
     name: vine.string().trim().maxLength(255).optional(),
     password: vine.string().maxLength(255).optional(),
     invite: vine.boolean().optional(),
+    sendEmail: vine.boolean().optional(),
+    redirectTo: vine.string().trim().maxLength(2048).use(resetRedirectRule()).nullable().optional(),
   }),
 );
 

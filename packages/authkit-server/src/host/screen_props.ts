@@ -101,6 +101,8 @@ export interface ForgotProps extends WithMessages {
 export interface ResetProps extends WithMessages {
   token: string;
   csrfToken: string;
+  /** Optional validated post-reset redirect URL (propagated from `?redirect=`). */
+  redirectTo?: string;
   error?: string;
   /** `true` once the password was changed. */
   done?: boolean;

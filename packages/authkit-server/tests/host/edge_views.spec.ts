@@ -157,10 +157,14 @@ test.group('edge views (lib-owned)', () => {
     assert.include(read('forgot.edge'), '@if(sent)');
   });
 
-  test('reset.edge tem branch @if(done) e campo hidden token', ({ assert }) => {
+  test('reset.edge tem branch @if(done), campo hidden token e redirect preservado', ({
+    assert,
+  }) => {
     const content = read('reset.edge');
     assert.include(content, '@if(done)');
     assert.include(content, 'name="token"');
+    assert.include(content, '@if(redirectTo)');
+    assert.include(content, 'name="redirect"');
   });
 
   test('account/tokens.edge tem @each(token in tokens) e rota de revogação', ({ assert }) => {

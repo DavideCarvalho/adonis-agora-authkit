@@ -171,6 +171,39 @@ Source: `src/host/register_auth_host.ts` (`AuthHostOptions`, policy-vs-structura
 `src/define_config.ts` (`routes`, `admin`, `adminApi` JSDoc), server README
 § Observabilidade.
 
+### Pattern 4 — Admin user provisioning, invite links and reset redirects
+
+`users.create` (SDK, admin console, or `POST /api/authkit/v1/users`) creates an account. When
+created without `password`, the account gets a random password and a reset/invite token:
+
+```ts
+// Send your own transactional e-mail using the returned link
+const invited = await authkit.users.create({
+  email: 'new@example.com',
+  invite: true,
+  sendEmail: false, // do not send AuthKit's own e-mail; default is true
+  redirectTo: 'https://app.example.com/welcome', // append &redirect= to the link
+})
+// invited.invited === true; invited.inviteUrl is present only with sendEmail: false
+// (a create with `password` has invited: false and no inviteUrl)
+
+// With sendEmail omitted/true, the e-mail hook (mail.onPasswordReset) fires and
+// inviteUrl is omitted from the response.
+```
+
+The reset screen `GET/POST /auth/reset-password` accepts `redirect` (query on GET, body field
+on POST). It is open-redirect-protected: only same-origin relative paths (`/foo`, never `//`,
+`/\` or control chars) or absolute `http(s)` URLs whose origin matches the issuer / `mail.origin`
+or a registered OIDC client's `redirect_uri` are kept; anything else is dropped. On a successful
+reset the controller redirects to that URL; on policy error the hidden field is re-rendered.
+
+Consuming a reset/invite token through the Lucid account store also sets `emailVerifiedAt` (if
+the column exists and was null): the link landed in the user's inbox, so the e-mail is verified.
+
+Source: `src/host/admin_api/admin_users_service.ts`, `src/host/admin_api/api_users_controller.ts`,
+`src/host/safe_redirect.ts`, `src/host/controllers/registration_controller.ts`,
+`src/accounts/lucid_store/core.ts`.
+
 ## Common mistakes
 
 ### CRITICAL — Issuer not ending with the mount path

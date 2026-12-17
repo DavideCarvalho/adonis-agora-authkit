@@ -175,6 +175,16 @@ export default function SessionExpired({
 Source: `src/host/screen_props.ts` (`AuthkitScreenProps`), `index.ts` exports
 (`inertiaRenderer`, `edgeRenderer`); docs page "Themed Screens".
 
+### Password reset screen and `redirect`
+
+`GET/POST /auth/reset-password` is host-mounted and accepts an optional `redirect` (query on
+GET, body field on POST) preserving the destination through the reset form. Only same-origin
+relative paths or absolute `http(s)` URLs on the issuer/`mail.origin` or a registered OIDC
+client `redirect_uri` origin are accepted; external values are silently dropped. On success the
+controller redirects there (instead of rendering the default `done` screen). Admin-created
+invite links can carry this via `users.create({ sendEmail: false, redirectTo })`, which returns
+`inviteUrl` without sending AuthKit's e-mail. See `authkit-idp-setup/SKILL.md` Pattern 4.
+
 ### Pattern 4 — test flows without booting an IdP
 
 `@adonis-agora/authkit-testing` mints real signed ID tokens validated by a local

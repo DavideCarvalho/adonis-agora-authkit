@@ -66,10 +66,10 @@ export default class ApiUsersController {
     return userDtoWithRoles(cfg, account, disabled);
   }
 
-  /** POST /users — { email, name?, password? | invite?:true }. */
+  /** POST /users — { email, name?, password? | invite?:true, sendEmail?:boolean, redirectTo?:string }. */
   async store(ctx: HttpContext) {
     const { cfg, actor } = await ctxBits(ctx);
-    const { email, name, password, invite } =
+    const { email, name, password, invite, sendEmail, redirectTo } =
       await ctx.request.validateUsing(adminUserCreateValidator);
 
     const users = new AdminUsersService(cfg);
@@ -80,6 +80,8 @@ export default class ApiUsersController {
         name: name ?? null,
         password: password ?? null,
         invite: invite ?? false,
+        sendEmail: sendEmail ?? true,
+        redirectTo: redirectTo ?? null,
       },
       actor,
     );
@@ -92,7 +94,11 @@ export default class ApiUsersController {
       return ctx.response.conflict(apiError('email_taken', 'Já existe uma conta com este e-mail.'));
     }
     ctx.response.status(201);
-    return { ...(await userDtoWithRoles(cfg, result.account)), invited: result.invited };
+    return {
+      ...(await userDtoWithRoles(cfg, result.account)),
+      invited: result.invited,
+      ...(sendEmail === false && result.inviteUrl ? { inviteUrl: result.inviteUrl } : {}),
+    };
   }
 
   /** PATCH /users/:id — { globalRoles?, name?, avatarUrl? }. */

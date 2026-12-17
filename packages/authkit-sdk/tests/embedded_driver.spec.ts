@@ -19,6 +19,7 @@ function buildFakeServer() {
   });
   const audit: any[] = [];
   const disabled = new Set<string>();
+  const resetEmails: any[] = [];
 
   const accountStore = {
     async listAccounts({ page, size }: any) {
@@ -82,7 +83,7 @@ function buildFakeServer() {
         audit.push(e);
       },
     },
-    mail: { onPasswordReset: async () => {} },
+    mail: { onPasswordReset: async (data: any) => resetEmails.push(data) },
   };
 
   // Adapter sem list → canList=false, sem sessões enumeradas.
@@ -106,7 +107,7 @@ function buildFakeServer() {
     config: { ...config, AdapterClass: NoListAdapter },
     provider: { AccessToken: { find: async () => null } },
   };
-  return { service, audit, accounts };
+  return { service, audit, accounts, resetEmails };
 }
 
 function fakeApp(server: any): ApplicationService {
@@ -161,6 +162,60 @@ test.group('embedded driver — same interface, same shapes', () => {
     assert.isTrue(res.invited);
     assert.equal(res.email, 'new@b.com');
     assert.isTrue(audit.some((e) => e.type === 'user.created' && e.metadata.actor === 'admin-api'));
+  });
+
+  test('users.create with sendEmail:false returns inviteUrl and sends no e-mail', async ({
+    assert,
+  }) => {
+    const { service, resetEmails } = buildFakeServer();
+    const sdk = await createAuthkit({ mode: 'embedded', app: fakeApp(service) });
+    const res = await sdk.users.create({
+      email: 'invite@b.com',
+      invite: true,
+      sendEmail: false,
+      redirectTo: 'https://idp.example.com/welcome',
+    });
+    assert.isTrue(res.invited);
+    assert.isString(res.inviteUrl);
+    const url = new URL(res.inviteUrl!);
+    assert.equal(url.origin, 'https://idp.example.com');
+    assert.equal(url.pathname, '/auth/reset-password');
+    assert.equal(url.searchParams.get('token'), 'reset-tok');
+    assert.equal(url.searchParams.get('redirect'), 'https://idp.example.com/welcome');
+    assert.lengthOf(resetEmails, 0);
+  });
+
+  test('users.create default / sendEmail:true sends e-mail and omits inviteUrl', async ({
+    assert,
+  }) => {
+    const { service, resetEmails } = buildFakeServer();
+    const sdk = await createAuthkit({ mode: 'embedded', app: fakeApp(service) });
+    const first = await sdk.users.create({ email: 'mail1@b.com', invite: true });
+    assert.isTrue(first.invited);
+    assert.notProperty(first, 'inviteUrl');
+    const second = await sdk.users.create({
+      email: 'mail2@b.com',
+      invite: true,
+      sendEmail: true,
+    });
+    assert.isTrue(second.invited);
+    assert.notProperty(second, 'inviteUrl');
+    assert.lengthOf(resetEmails, 2);
+  });
+
+  test('users.create with password + sendEmail:false omits inviteUrl and sends no e-mail', async ({
+    assert,
+  }) => {
+    const { service, resetEmails } = buildFakeServer();
+    const sdk = await createAuthkit({ mode: 'embedded', app: fakeApp(service) });
+    const res = await sdk.users.create({
+      email: 'pass@b.com',
+      password: 'pw-secret-123',
+      sendEmail: false,
+    });
+    assert.isFalse(res.invited);
+    assert.notProperty(res, 'inviteUrl');
+    assert.lengthOf(resetEmails, 0);
   });
 
   test('users.disable / enable flips status', async ({ assert }) => {

@@ -144,6 +144,25 @@ test.group('e2e: scaffolded auth_users migration', (group) => {
     assert.isNotNull(await store.verifyCredentials('reset@example.com', 'NewPassw0rd!'));
   });
 
+  test('consumir reset/convite marca emailVerifiedAt (prova posse da caixa)', async ({
+    assert,
+  }) => {
+    const store = lucidAccountStore(ScaffoldedAuthUser);
+    const created = await store.create({
+      email: 'invited@example.com',
+      password: 'Xk9pQ!mZr7nL',
+    });
+    const before = await ScaffoldedAuthUser.find(created.id);
+    assert.isNull(before!.emailVerifiedAt);
+
+    const issued = await store.issuePasswordResetToken('invited@example.com');
+    assert.isNotNull(issued);
+    assert.isTrue(await store.consumePasswordResetToken(issued!.token, 'InvitedPass1!'));
+
+    const after = await ScaffoldedAuthUser.find(created.id);
+    assert.isNotNull(after!.emailVerifiedAt);
+  });
+
   test('email verification round-trips through the migrated columns', async ({ assert }) => {
     const store = lucidAccountStore(ScaffoldedAuthUser);
     await store.create({ email: 'verify@example.com', password: 'Xk9pQ!mZr7nL' });

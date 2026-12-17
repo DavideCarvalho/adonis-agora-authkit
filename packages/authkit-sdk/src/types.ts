@@ -59,9 +59,15 @@ export interface AuthkitUser {
   disabled: boolean;
 }
 
-/** Result of `users.create` — the user plus whether an invite e-mail was sent. */
+/** Result of `users.create` — the user, whether it was invited, and the activation link when no e-mail was sent. */
 export interface AuthkitCreatedUser extends AuthkitUser {
   invited: boolean;
+  /**
+   * Activation/reset link. Present only when the account was created without a
+   * password AND `sendEmail: false` was passed (the default sends the e-mail and
+   * omits the link).
+   */
+  inviteUrl?: string;
 }
 
 /** `users.list`: `search` matches the email; the list is sorted by email (`sort: 'email'`). */
@@ -74,8 +80,19 @@ export interface CreateUserInput {
   email: string;
   name?: string | null;
   password?: string | null;
-  /** When true (and no password), creates with a random password and sends an invite/reset e-mail. */
+  /** When true (and no password), creates with a random password and issues an invite/reset link. */
   invite?: boolean;
+  /**
+   * When `false` (and the account is created without a password), AuthKit does
+   * not send its own invite/reset e-mail and returns `inviteUrl` instead. Default: `true`.
+   */
+  sendEmail?: boolean;
+  /**
+   * Where the user lands after setting their password on the invite/reset link,
+   * appended as `&redirect=`. Must be a same-origin relative path or an absolute
+   * `http(s)` URL whose origin matches the IdP or a registered OIDC client redirect URI.
+   */
+  redirectTo?: string | null;
 }
 
 export interface UpdateUserInput {

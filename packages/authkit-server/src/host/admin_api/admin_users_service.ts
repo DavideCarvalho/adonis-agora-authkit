@@ -54,12 +54,23 @@ export interface CreateUserInput {
   email: string;
   name?: string | null;
   password?: string | null;
-  /** Quando true (e sem password), cria com senha aleatória e envia convite/reset. */
+  /** Quando true (e sem password), cria com senha aleatória e emite convite/reset. */
   invite?: boolean;
+  /**
+   * Quando `false` (com `invite: true` / sem senha), emite o link de ativação e
+   * retorna `inviteUrl` sem disparar o e-mail padrão do IdP — útil para o app
+   * embutir o link no próprio e-mail transacional. Default: `true`.
+   */
+  sendEmail?: boolean;
+  /**
+   * URL de destino após definir a senha no link de convite/reset (anexada como
+   * `&redirect=`). Validada contra o host e os `redirect_uris` dos clients OIDC.
+   */
+  redirectTo?: string | null;
 }
 
 export type CreateUserResult =
-  | { ok: true; account: AuthAccount; invited: boolean }
+  | { ok: true; account: AuthAccount; invited: boolean; inviteUrl?: string }
   | { ok: false; reason: 'email_taken' }
   | {
       ok: false;
@@ -142,10 +153,22 @@ export class AdminUsersService {
       { ctx },
     );
 
+    let inviteUrl: string | undefined;
     if (!hasPassword) {
-      await this.sendResetEmail(ctx, account.email);
+      const resetUrl = await this.sendResetEmail(ctx, account.email, {
+        sendEmail: input.sendEmail,
+        redirectTo: input.redirectTo,
+      });
+      // Só devolve o link de ativação quando o chamador pediu para NÃO enviar o
+      // e-mail (sendEmail: false) — evita expor o token em quem mandou o e-mail.
+      if (input.sendEmail === false && resetUrl) inviteUrl = resetUrl;
     }
-    return { ok: true, account, invited: !hasPassword };
+    return {
+      ok: true,
+      account,
+      invited: !hasPassword,
+      ...(inviteUrl ? { inviteUrl } : {}),
+    };
   }
 
   /** Emite token de reset + envia e-mail. Retorna a conta (ou null se inexistente). */
@@ -405,20 +428,30 @@ export class AdminUsersService {
     return supportsAccountStatus(store) ? store.isDisabled(accountId) : false;
   }
 
-  /** Emite o token de reset e dispara o e-mail (hook do config tem prioridade). */
-  private async sendResetEmail(ctx: HttpContext, email: string): Promise<void> {
+  /** Emite o token de reset e opcionalmente dispara o e-mail (hook do config tem prioridade). */
+  private async sendResetEmail(
+    ctx: HttpContext,
+    email: string,
+    options?: { sendEmail?: boolean; redirectTo?: string | null },
+  ): Promise<string | undefined> {
     const issued = await this.cfg.accountStore.issuePasswordResetToken(email);
-    if (!issued) return;
+    if (!issued) return undefined;
     const origin = authkitOrigin(this.cfg);
-    const resetUrl = `${origin}/auth/reset-password?token=${encodeURIComponent(issued.token)}`;
-    if (this.cfg.mail?.onPasswordReset) {
-      await this.cfg.mail.onPasswordReset({
-        email,
-        resetUrl,
-        token: issued.token,
-      });
-    } else {
-      await sendPasswordResetEmail(ctx, { email, resetUrl }, this.cfg);
+    const params = new URLSearchParams({ token: issued.token });
+    const redirectTo = options?.redirectTo?.trim();
+    if (redirectTo) params.set('redirect', redirectTo);
+    const resetUrl = `${origin}/auth/reset-password?${params.toString()}`;
+    if (options?.sendEmail !== false) {
+      if (this.cfg.mail?.onPasswordReset) {
+        await this.cfg.mail.onPasswordReset({
+          email,
+          resetUrl,
+          token: issued.token,
+        });
+      } else {
+        await sendPasswordResetEmail(ctx, { email, resetUrl }, this.cfg);
+      }
     }
+    return resetUrl;
   }
 }
