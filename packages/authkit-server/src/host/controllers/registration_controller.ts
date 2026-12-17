@@ -27,6 +27,7 @@ import {
   resolveEffectiveMaintenanceMode,
   resolveEffectiveRegistration,
 } from '../runtime_toggles.js';
+import { resolveSafeResetRedirect } from '../safe_redirect.js';
 import { dispatchSecurityNotice } from '../security_notice_service.js';
 import {
   LOGIN_EMAIL_SESSION_KEY,
@@ -572,9 +573,11 @@ export default class AuthRegistrationController {
     const cfg = service.config;
     const render = cfg.render!;
     const token = ctx.request.qs().token ?? '';
+    const redirectTo = await resolveSafeResetRedirect(ctx.request.qs().redirect, service);
     return render(ctx, 'reset', {
       token,
       csrfToken: ctx.request.csrfToken,
+      ...(redirectTo ? { redirectTo } : {}),
     } satisfies ScreenRenderProps<'reset'>);
   }
 
@@ -583,7 +586,8 @@ export default class AuthRegistrationController {
     const service = await ctx.containerResolver.make('authkit.server');
     const cfg = service.config;
     const render = cfg.render!;
-    const { token, password } = await ctx.request.validateUsing(resetPasswordValidator);
+    const { token, password, redirect } = await ctx.request.validateUsing(resetPasswordValidator);
+    const redirectTo = await resolveSafeResetRedirect(redirect, service);
     const accountStore = cfg.accountStore;
 
     // Pré-lookup da conta pelo token (best-effort) para a notificação de segurança.
@@ -611,6 +615,7 @@ export default class AuthRegistrationController {
         return render(ctx, 'reset', {
           token,
           csrfToken: ctx.request.csrfToken,
+          ...(redirectTo ? { redirectTo } : {}),
           error: translate(cfg.messages, error.key, error.params),
         } satisfies ScreenRenderProps<'reset'>);
       }
@@ -663,6 +668,9 @@ export default class AuthRegistrationController {
         cfg.audit,
         cfg,
       );
+    }
+    if (redirectTo) {
+      return ctx.response.redirect(redirectTo);
     }
     return render(ctx, 'reset', {
       token: '',

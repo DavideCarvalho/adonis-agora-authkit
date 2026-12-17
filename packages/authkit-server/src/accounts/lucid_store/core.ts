@@ -210,6 +210,12 @@ export function buildCore(
       if (hasColumn(Model, 'passwordChangedAt')) {
         row.passwordChangedAt = DateTime.now();
       }
+      // Consumir um link de reset/convite enviado para a caixa de entrada prova
+      // posse do e-mail — evita cobrar um segundo e-mail de verificação de contas
+      // provisionadas via `create({ invite: true })`.
+      if (hasColumn(Model, 'emailVerifiedAt') && !row.emailVerifiedAt) {
+        row.emailVerifiedAt = DateTime.now();
+      }
       await row.save();
       return true;
     },

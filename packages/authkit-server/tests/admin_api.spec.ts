@@ -9,6 +9,7 @@ import type { AuditSink, StoredAuditEvent } from '../src/audit/audit_sink.js';
 import type { AuthServerConfigInput } from '../src/define_config.js';
 import { adapters, defineConfig } from '../src/define_config.js';
 import { adminApiGuard } from '../src/host/admin_api/admin_api_guard.js';
+import { AdminUsersService } from '../src/host/admin_api/admin_users_service.js';
 import ApiClientsController from '../src/host/admin_api/api_clients_controller.js';
 import ApiMiscController from '../src/host/admin_api/api_misc_controller.js';
 import ApiUsersController from '../src/host/admin_api/api_users_controller.js';
@@ -515,10 +516,158 @@ test.group('Admin REST API (controllers)', (group) => {
     const c = fakeCtx({ service, inputs: { email: 'inv@x.com', invite: true } });
     const created: any = await users.store(c.ctx);
     assert.isTrue(created.invited);
+    assert.notProperty(created, 'inviteUrl');
     // auditoria registrou user.created com actor admin-api
     const ev = service.config.audit.events.find((e: any) => e.type === 'user.created');
     assert.equal(ev.metadata.actor, 'admin-api');
     assert.isTrue(ev.metadata.invited);
+  });
+
+  test('AdminUsersService.create com sendEmail:false devolve inviteUrl com token+redirect sem enviar e-mail', async ({
+    assert,
+  }) => {
+    const sent: any[] = [];
+    const previous = service.config.mail;
+    service.config.mail = { ...previous, onPasswordReset: async (data: any) => sent.push(data) };
+    try {
+      const users = new AdminUsersService(service.config);
+      const result = await users.create(
+        {} as any,
+        {
+          email: 'invite-link@x.com',
+          name: 'Invite Link',
+          invite: true,
+          sendEmail: false,
+          redirectTo: 'https://app.client.test/welcome',
+        },
+        { actorId: null, ip: '127.0.0.1', source: 'admin-api' },
+      );
+      assert.isTrue(result.ok);
+      if (!result.ok) return;
+      assert.isTrue(result.invited);
+      assert.isString(result.inviteUrl);
+      const url = new URL(result.inviteUrl!);
+      assert.equal(url.origin, new URL(service.config.issuer).origin);
+      assert.equal(url.pathname, '/auth/reset-password');
+      assert.isString(url.searchParams.get('token'));
+      assert.isNotEmpty(url.searchParams.get('token')!);
+      assert.equal(url.searchParams.get('redirect'), 'https://app.client.test/welcome');
+      assert.lengthOf(sent, 0, 'sendEmail:false não dispara o hook de e-mail');
+    } finally {
+      service.config.mail = previous;
+    }
+  });
+
+  test('AdminUsersService.create com sendEmail omitido/true envia e-mail e omite inviteUrl', async ({
+    assert,
+  }) => {
+    for (const [index, input] of [{}, { sendEmail: true }].entries()) {
+      const sent: any[] = [];
+      const previous = service.config.mail;
+      service.config.mail = { ...previous, onPasswordReset: async (data: any) => sent.push(data) };
+      try {
+        const users = new AdminUsersService(service.config);
+        const result = await users.create(
+          {} as any,
+          {
+            email: `mail-${index}@x.com`,
+            invite: true,
+            ...input,
+          },
+          { actorId: null, ip: '127.0.0.1', source: 'admin-api' },
+        );
+        assert.isTrue(result.ok);
+        if (!result.ok) return;
+        assert.isTrue(result.invited);
+        assert.notProperty(result, 'inviteUrl');
+        assert.lengthOf(sent, 1);
+      } finally {
+        service.config.mail = previous;
+      }
+    }
+  });
+
+  test('AdminUsersService.create com senha ignora sendEmail:false (sem inviteUrl, sem e-mail)', async ({
+    assert,
+  }) => {
+    const sent: any[] = [];
+    const previous = service.config.mail;
+    service.config.mail = { ...previous, onPasswordReset: async (data: any) => sent.push(data) };
+    try {
+      const users = new AdminUsersService(service.config);
+      const result = await users.create(
+        {} as any,
+        {
+          email: 'with-pass@x.com',
+          password: 'pw-secret-123',
+          invite: false,
+          sendEmail: false,
+        },
+        { actorId: null, ip: '127.0.0.1', source: 'admin-api' },
+      );
+      assert.isTrue(result.ok);
+      if (!result.ok) return;
+      assert.isFalse(result.invited);
+      assert.notProperty(result, 'inviteUrl');
+      assert.lengthOf(sent, 0);
+    } finally {
+      service.config.mail = previous;
+    }
+  });
+
+  test('POST /users com sendEmail:false retorna inviteUrl; omitido/true omite', async ({
+    assert,
+  }) => {
+    const users = new ApiUsersController();
+    const previous = service.config.mail;
+    const sent: any[] = [];
+    service.config.mail = { ...previous, onPasswordReset: async (data: any) => sent.push(data) };
+    try {
+      const noMail = fakeCtx({
+        service,
+        inputs: {
+          email: 'api-no-mail@x.com',
+          invite: true,
+          sendEmail: false,
+          redirectTo: 'https://app.client.test/welcome',
+        },
+      });
+      const withLink: any = await users.store(noMail.ctx);
+      assert.equal(noMail.captured.status(), 201);
+      assert.isTrue(withLink.invited);
+      assert.isString(withLink.inviteUrl);
+      const url = new URL(withLink.inviteUrl);
+      assert.equal(url.searchParams.get('redirect'), 'https://app.client.test/welcome');
+      assert.lengthOf(sent, 0);
+
+      for (const [index, inputs] of [
+        { email: 'api-default@x.com', invite: true },
+        { email: 'api-true@x.com', invite: true, sendEmail: true },
+      ].entries()) {
+        const c = fakeCtx({ service, inputs });
+        const created: any = await users.store(c.ctx);
+        assert.equal(c.captured.status(), 201);
+        assert.isTrue(created.invited);
+        assert.notProperty(created, 'inviteUrl');
+        assert.lengthOf(sent, index + 1);
+      }
+
+      const pass = fakeCtx({
+        service,
+        inputs: {
+          email: 'api-pass@x.com',
+          password: 'pw-secret-123',
+          sendEmail: false,
+        },
+      });
+      const withPassword: any = await users.store(pass.ctx);
+      assert.equal(pass.captured.status(), 201);
+      assert.isFalse(withPassword.invited);
+      assert.notProperty(withPassword, 'inviteUrl');
+      assert.lengthOf(sent, 2);
+    } finally {
+      service.config.mail = previous;
+    }
   });
 
   test('create com email duplicado → 409', async ({ assert }) => {

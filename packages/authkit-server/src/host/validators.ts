@@ -39,6 +39,7 @@ export const resetPasswordValidator = vine.compile(
   vine.object({
     token: vine.string().trim().minLength(1),
     password: vine.string().minLength(8).maxLength(255),
+    redirect: vine.string().trim().maxLength(2048).optional(),
   }),
 );
 

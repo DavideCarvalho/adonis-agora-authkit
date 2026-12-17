@@ -169,6 +169,28 @@ OTel para que as séries existam.
 - Access tokens são opacos; ID tokens são JWT (assinados pelo JWKS gerido).
 - PKCE (S256) é obrigatório; refresh tokens são rotacionados.
 
+## Provisionamento de usuários (admin), convite e redirect do reset
+
+`AdminUsersService.create` (console/Admin API) e `authkit.users.create` do SDK criam a conta.
+Sem `password` ela nasce com senha aleatória e recebe um token de reset/convite. Duas opções
+controlam esse fluxo:
+
+- `sendEmail?: boolean` (default `true`): com `false`, o AuthKit **não** dispara o e-mail
+  próprio (`mail.onPasswordReset` / mailer default) e devolve `inviteUrl` no resultado —
+  `POST /users` inclui `inviteUrl` no JSON 201 e o SDK em `AuthkitCreatedUser` (somente quando
+  a conta foi criada sem senha e `sendEmail: false`; com senha, `invited` é `false` e não há
+  `inviteUrl`). Use para embutir o link no e-mail transacional do próprio app.
+- `redirectTo?: string | null`: anexa `&redirect=<url>` ao link de reset/convite. No
+  `GET/POST /auth/reset-password`, o valor é validado contra open redirect: aceita path
+  relativo same-origin (`/conta`, nunca `//`, `/\` ou caracteres de controle) ou URL `http(s)`
+  cuja origem seja a do issuer/`mail.origin` ou de algum `redirect_uri` de client OIDC
+  cadastrado no adapter. Invalores externos são descartados silenciosamente; quando aceito, o
+  reset bem-sucedido redireciona para ele (e a tela de reset o preserva num campo hidden).
+
+Consumir o token de reset/convite em um store Lucid com coluna `email_verified_at` marca o
+e-mail como verificado (se ainda não estava), porque abrir o link prova posse da caixa — evita
+um segundo e-mail de verificação para contas provisionadas por convite.
+
 ### Custom primary login methods
 
 Register a class or instance for a host-specific authentication flow. AuthKit resolves classes through the request container, so normal Adonis `@inject()` dependencies work. The host validates and consumes the credential; AuthKit applies account policies, maintenance, MFA, audit, and OIDC session completion.

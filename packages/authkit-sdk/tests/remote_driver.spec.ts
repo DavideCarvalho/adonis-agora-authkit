@@ -112,9 +112,47 @@ test.group('remote driver — users', () => {
         const res = await sdk.users.create({ email: 'new@b.com', name: 'New', invite: true });
         assert.equal(res.id, 'u2');
         assert.isTrue(res.invited);
+        assert.notProperty(res, 'inviteUrl');
         assert.equal(api.last!.method, 'POST');
         assert.equal(api.last!.url, '/api/authkit/v1/users');
         assert.deepEqual(api.last!.body, { email: 'new@b.com', name: 'New', invite: true });
+      },
+    );
+  });
+
+  test('create forwards sendEmail/redirectTo and returns inviteUrl', async ({ assert }) => {
+    await withApi(
+      () => ({
+        status: 201,
+        body: {
+          id: 'u3',
+          email: 'invited@b.com',
+          name: null,
+          avatarUrl: null,
+          globalRoles: [],
+          disabled: false,
+          invited: true,
+          inviteUrl:
+            'https://idp.example.com/auth/reset-password?token=tok&redirect=https%3A%2F%2Fapp.example.com%2Fwelcome',
+        },
+      }),
+      async (sdk, api) => {
+        const res = await sdk.users.create({
+          email: 'invited@b.com',
+          invite: true,
+          sendEmail: false,
+          redirectTo: 'https://app.example.com/welcome',
+        });
+        assert.isTrue(res.invited);
+        assert.isString(res.inviteUrl);
+        assert.include(res.inviteUrl!, 'token=tok');
+        assert.include(res.inviteUrl!, 'redirect=');
+        assert.deepEqual(api.last!.body, {
+          email: 'invited@b.com',
+          invite: true,
+          sendEmail: false,
+          redirectTo: 'https://app.example.com/welcome',
+        });
       },
     );
   });

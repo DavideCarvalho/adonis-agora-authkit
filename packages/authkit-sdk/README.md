@@ -55,6 +55,15 @@ await authkit.users.list({ search: 'jane', page: 1, size: 20 }) // { data, meta 
 const user = await authkit.users.create({ email: 'jane@acme.dev' })
 await authkit.users.delete(user.id) // cascades sessions, grants, tokens (LGPD/GDPR)
 
+// Invite without sending AuthKit's own e-mail: returns `inviteUrl` instead
+const invited = await authkit.users.create({
+  email: 'bob@acme.dev',
+  invite: true,
+  sendEmail: false,
+  redirectTo: 'https://app.acme.dev/welcome', // validated on /auth/reset-password
+})
+console.log(invited.inviteUrl) // present only when sendEmail: false (and no password)
+
 // Sessions
 await authkit.sessions.list(user.id)
 await authkit.sessions.revokeAll(user.id)

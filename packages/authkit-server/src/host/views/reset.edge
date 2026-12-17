@@ -12,6 +12,9 @@
       <form method="POST" action="/auth/reset-password">
         <input type="hidden" name="_csrf" value="{{ csrfToken }}">
         <input type="hidden" name="token" value="{{ token }}">
+        @if(redirectTo)
+          <input type="hidden" name="redirect" value="{{ redirectTo }}">
+        @end
         <h1 class="text-xl font-semibold text-gray-900">{{ t('reset.title') }}</h1>
         <p class="mt-1 text-sm text-gray-500">{{ t('reset.intro') }}</p>
 

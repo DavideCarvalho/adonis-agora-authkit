@@ -1,5 +1,9 @@
 import { test } from '@japa/runner';
-import { clientInputValidator, clientPartialInput } from '../../src/host/admin_validators.js';
+import {
+  adminUserCreateValidator,
+  clientInputValidator,
+  clientPartialInput,
+} from '../../src/host/admin_validators.js';
 
 /**
  * Validadores de input de client OIDC — cobre os fixes de segurança:
@@ -109,5 +113,49 @@ test.group('clientInputValidator (security: M10 grants allowlist + L10 URLs)', (
       clientPartialInput(await clientInputValidator.validate({})),
       'backchannelLogoutUri',
     );
+  });
+});
+
+test.group('adminUserCreateValidator — invite options', () => {
+  test('aceita sendEmail e redirectTo http(s) absoluto', async ({ assert }) => {
+    const out = await adminUserCreateValidator.validate({
+      email: 'user@example.com',
+      invite: true,
+      sendEmail: false,
+      redirectTo: 'https://app.example.com/welcome',
+    });
+    assert.equal(out.email, 'user@example.com');
+    assert.isTrue(out.invite);
+    assert.isFalse(out.sendEmail);
+    assert.equal(out.redirectTo, 'https://app.example.com/welcome');
+  });
+
+  test('aceita redirectTo relativo same-origin', async ({ assert }) => {
+    const out = await adminUserCreateValidator.validate({
+      email: 'user@example.com',
+      redirectTo: '/welcome?tab=1',
+    });
+    assert.equal(out.redirectTo, '/welcome?tab=1');
+  });
+
+  test('rejeita redirectTo inseguro ou malformado', async ({ assert }) => {
+    for (const redirectTo of [
+      '//evil.example/x',
+      '/\\evil.example',
+      'javascript:alert(1)',
+      'not a url',
+    ]) {
+      await assert.rejects(() =>
+        adminUserCreateValidator.validate({ email: 'user@example.com', redirectTo }),
+      );
+    }
+  });
+
+  test('aceita redirectTo nulo (sem redirect)', async ({ assert }) => {
+    const out = await adminUserCreateValidator.validate({
+      email: 'user@example.com',
+      redirectTo: null,
+    });
+    assert.isNull(out.redirectTo);
   });
 });
