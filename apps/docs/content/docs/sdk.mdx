@@ -127,7 +127,7 @@ door you came through.
 | --- | --- | --- |
 | `users` | `list({ search?, sort?, page?, size? })` | `{ data, meta: { total, perPage, currentPage, lastPage, firstPage } }` |
 | `users` | `get(id)` | the user |
-| `users` | `create({ email, name?, password?, invite? })` | the user + `invited` |
+| `users` | `create({ email, name?, password?, invite?, sendEmail?, redirectTo? })` | the user + `invited` (+ `inviteUrl` when `sendEmail: false`) |
 | `users` | `update(id, { globalRoles?, name?, avatarUrl? })` | the updated user |
 | `users` | `disable(id)` / `enable(id)` | `{ id, disabled }` |
 | `users` | `resetPassword(id)` | `{ id, sent }` |
@@ -291,6 +291,16 @@ const result = await authkit.users.delete('acc-42')
 ```ts
 const created = await authkit.users.create({ email: 'ana@example.com', invite: true })
 // created.invited === true → reset/invite e-mail dispatched
+
+// Or provision silently and deliver the invite link yourself (with a post-reset redirect):
+const provisioned = await authkit.users.create({
+  email: 'joao@example.com',
+  name: 'João',
+  invite: true,
+  sendEmail: false,
+  redirectTo: 'https://app.example.com/welcome',
+})
+// provisioned.inviteUrl → one-time reset link; consuming it also verifies the email
 
 await authkit.users.update(created.id, { globalRoles: ['ADMIN'] })
 
