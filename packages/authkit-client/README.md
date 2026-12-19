@@ -19,6 +19,59 @@ na sessão do AuthKit pelo `authkitClientGuard`. O `configure`:
   `silentAuth`) e o controller `app/controllers/oidc_session_controller.ts`;
 - registra os providers e, no `router`, `initialize_auth_middleware` + `authkit_context_middleware`.
 
+## Live config reload (no redeploy)
+
+`config/authkit_client.ts` can stay a plain config object (or the `defineConfig(...)` provider it
+already exports), or export a `configProvider` from `@adonisjs/core` so its values are resolved
+again from another source (a config server, `@adonis-agora/config`) on every reload:
+
+```ts
+// config/authkit_client.ts
+import { configProvider } from '@adonisjs/core'
+import config from '@adonis-agora/config/services/main'
+import { defineConfig, resolvers } from '@adonis-agora/authkit-client'
+
+export default configProvider.create(async () =>
+  defineConfig({
+    issuer: config.authkit_client.issuer,
+    clientId: config.authkit_client.clientId,
+    clientSecret: config.authkit_client.clientSecret,
+    redirectUri: config.authkit_client.redirectUri,
+    resolver: resolvers.jwt({ tokenSource: 'session' }),
+    scopes: config.authkit_client.scopes,
+  })
+)
+```
+
+The `AuthkitClientManager` singleton (`@adonis-agora/authkit-client/services/main`) exposes
+`reload(nextConfig?)` (also `AuthkitClientProvider.reload()` and `reload(nextConfig)` with a
+config passed directly). Without arguments it re-resolves `config/authkit_client.ts`; with an
+argument it validates and applies that config. The same manager instance is kept, so app code
+holding it sees the new values. Validation and the next resolver build happen before the swap:
+an invalid config or a throwing resolver factory rejects and keeps the previous config working.
+
+Reload covers `issuer`, `clientId`/`clientSecret`, `redirectUri`, `scopes`, `sessionKey`,
+`globalRolesClaim`, `endpoints`/`discovery`/`resilience`, `resolver`/`resolveUser`,
+back-channel callbacks/store, tenancy, `accountConsole` and `orgLabels`. Config-dependent caches
+are cleared (built resolver, OIDC discovery for old/new issuer, app-caller verifier, key directory
+client, tenant tokens). Boot-wired `service`/`apps` changes are refused (the calls-between-apps
+fetch interceptor and middleware are installed at boot); the global `orgLabels` labeler is
+installed at boot too. If `sessionKey` changes, existing sessions under the old key need a new
+login. In-flight requests keep the config they started with.
+
+Wire it to the config server's change events in a provider:
+
+```ts
+import authkit from '@adonis-agora/authkit-client/services/main'
+import config from '@adonis-agora/config/services/main'
+
+config.onChange('authkit_client.*', () => {
+  void authkit.reload().catch((error) => {
+    logger.warn({ err: error }, 'invalid authkit_client config; keeping the previous one')
+  })
+})
+```
+
 ## Rotas de sessão
 
 O caminho **recomendado** é `registerOidcClient(router)`: uma chamada que monta

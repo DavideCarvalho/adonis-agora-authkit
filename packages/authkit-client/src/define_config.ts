@@ -168,47 +168,205 @@ export interface ResolvedClientConfig {
   appCalls?: ResolvedAppCalls;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** A `configProvider` value (`configProvider.create(...)`), resolved again on every reload. */
+export function isConfigProviderValue(
+  value: unknown,
+): value is { type?: unknown; resolver: (app: any) => unknown } {
+  return (
+    isPlainObject(value) &&
+    'type' in value &&
+    typeof (value as { resolver?: unknown }).resolver === 'function'
+  );
+}
+
+/** A config already resolved by `defineConfig` (what the manager consumes). */
+export function isResolvedClientConfig(value: unknown): value is ResolvedClientConfig {
+  return (
+    isPlainObject(value) &&
+    isResolverFactoryValue((value as { resolverFactory?: unknown }).resolverFactory)
+  );
+}
+
+function isResolverFactoryValue(value: unknown): value is ResolverFactory {
+  return isPlainObject(value) && typeof (value as { resolver?: unknown }).resolver === 'function';
+}
+
+function isClientConfigInputValue(value: unknown): value is ClientConfigInput {
+  return isPlainObject(value) && isResolverFactoryValue((value as { resolver?: unknown }).resolver);
+}
+
+function assertClientBasics(config: Record<string, unknown>): void {
+  if (typeof config.issuer !== 'string' || config.issuer.trim().length === 0) {
+    throw new Error('authkit_client: `issuer` is required (a non-empty URL string)');
+  }
+  if (!URL.canParse(config.issuer)) {
+    throw new Error(`authkit_client: \`issuer\` must be an absolute URL, got "${config.issuer}"`);
+  }
+  if (typeof config.clientId !== 'string' || config.clientId.trim().length === 0) {
+    throw new Error('authkit_client: `clientId` is required (a non-empty string)');
+  }
+  if (typeof config.redirectUri !== 'string' || config.redirectUri.trim().length === 0) {
+    throw new Error('authkit_client: `redirectUri` is required (a non-empty URL string)');
+  }
+  if (config.scopes !== undefined) {
+    if (
+      !Array.isArray(config.scopes) ||
+      config.scopes.some((scope) => typeof scope !== 'string' || scope.length === 0)
+    ) {
+      throw new Error('authkit_client: `scopes` must be an array of non-empty strings');
+    }
+  }
+  if (config.endpoints !== undefined && !isPlainObject(config.endpoints)) {
+    throw new Error('authkit_client: `endpoints` must be an object of endpoint overrides');
+  }
+  if (
+    config.discovery !== undefined &&
+    config.discovery !== false &&
+    !isPlainObject(config.discovery)
+  ) {
+    throw new Error('authkit_client: `discovery` must be false or an object');
+  }
+}
+
+/** Validates a config already in `ResolvedClientConfig` shape (plain object or `defineConfig` output). */
+export function validateResolvedClientConfig(config: ResolvedClientConfig): ResolvedClientConfig {
+  if (!isPlainObject(config)) {
+    throw new Error('authkit_client: config must be an object');
+  }
+  assertClientBasics(config as unknown as Record<string, unknown>);
+  const candidate = config as unknown as Record<string, unknown>;
+  if (!isResolvedClientConfig(candidate)) {
+    throw new Error('authkit_client: `resolver` is required (e.g. resolvers.jwt())');
+  }
+  if (candidate.sessionKey !== undefined) {
+    if (typeof candidate.sessionKey !== 'string' || candidate.sessionKey.length === 0) {
+      throw new Error('authkit_client: `sessionKey` must be a non-empty string');
+    }
+  }
+  if (candidate.globalRolesClaim !== undefined) {
+    if (typeof candidate.globalRolesClaim !== 'string' || candidate.globalRolesClaim.length === 0) {
+      throw new Error('authkit_client: `globalRolesClaim` must be a non-empty string');
+    }
+  }
+  // Complete objects keep their identity (`reload(config)` returns the same object). Only fill
+  // the defaults when a hand-written resolved config omits them.
+  const needsDefaults =
+    candidate.sessionKey === undefined ||
+    candidate.scopes === undefined ||
+    candidate.globalRolesClaim === undefined ||
+    candidate.discovery === undefined;
+  if (!needsDefaults) return config;
+  return {
+    ...config,
+    sessionKey: typeof candidate.sessionKey === 'string' ? candidate.sessionKey : 'authkit',
+    scopes: Array.isArray(candidate.scopes)
+      ? (candidate.scopes as string[])
+      : ['openid', 'profile', 'email', 'offline_access', 'roles'],
+    globalRolesClaim:
+      typeof candidate.globalRolesClaim === 'string' ? candidate.globalRolesClaim : 'roles',
+    discovery:
+      candidate.discovery === false
+        ? false
+        : isPlainObject(candidate.discovery)
+          ? (candidate.discovery as { cacheTtlMs?: number })
+          : {},
+  };
+}
+
+/** Validates a `ClientConfigInput` and applies the defaults `defineConfig` always did. */
+export function resolveClientConfigInput(config: ClientConfigInput): ResolvedClientConfig {
+  if (!isPlainObject(config)) {
+    throw new Error('authkit_client: config must be an object');
+  }
+  assertClientBasics(config as unknown as Record<string, unknown>);
+  if (!isClientConfigInputValue(config)) {
+    throw new Error('authkit_client: `resolver` is required (e.g. resolvers.jwt())');
+  }
+  const appCalls = resolveAppCalls(config.service, config.apps);
+  const store = config.backchannelLogout?.store;
+
+  // Compõe o callback de back-channel: o store grava a revogação; o callback do
+  // usuário (se houver) roda depois. Mantém retrocompat com `onBackchannelLogout`.
+  const userHook = config.onBackchannelLogout;
+  const onBackchannelLogout: BackchannelLogoutCallback | undefined =
+    store || userHook
+      ? async (event) => {
+          if (store) await store.revoke(event);
+          if (userHook) await userHook(event);
+        }
+      : undefined;
+
+  return {
+    issuer: config.issuer,
+    clientId: config.clientId,
+    clientSecret: config.clientSecret,
+    redirectUri: config.redirectUri,
+    resolverFactory: config.resolver,
+    resolveUser: config.resolveUser,
+    sessionKey: config.sessionKey ?? 'authkit',
+    scopes: config.scopes ?? ['openid', 'profile', 'email', 'offline_access', 'roles'],
+    globalRolesClaim: config.globalRolesClaim ?? 'roles',
+    onBackchannelLogout,
+    sessionIndex: config.sessionIndex,
+    backchannelStore: store,
+    resilience: config.resilience,
+    discovery:
+      config.discovery === false
+        ? false
+        : typeof config.discovery === 'object'
+          ? config.discovery
+          : {},
+    endpoints: config.endpoints,
+    tenancy: config.tenancy ?? {},
+    ...(config.accountConsole ? { accountConsole: config.accountConsole } : {}),
+    ...(config.orgLabels !== undefined ? { orgLabels: config.orgLabels } : {}),
+    ...(appCalls ? { appCalls } : {}),
+  };
+}
+
+/**
+ * Resolves what `config/authkit_client.ts` exports: a `configProvider` (from `defineConfig` or a
+ * custom one, possibly nested), a plain `ClientConfigInput` or an already-resolved config.
+ * `app` is required for custom providers that read from the application; `defineConfig`'s own
+ * provider works without it (hand-built manager tests).
+ */
+export async function resolveClientConfigValue(
+  app: unknown,
+  raw: unknown,
+): Promise<ResolvedClientConfig> {
+  if (raw === undefined || raw === null) {
+    throw new Error(
+      'Config inválido em "config/authkit_client.ts". Use defineConfig de @adonis-agora/authkit-client.',
+    );
+  }
+  let current: unknown = raw;
+  let depth = 0;
+  while (isConfigProviderValue(current)) {
+    if (++depth > 8) {
+      throw new Error('authkit_client: nested config providers are too deep');
+    }
+    const provider = current;
+    const resolved = app
+      ? await configProvider.resolve<unknown>(app as any, provider)
+      : await provider.resolver(undefined);
+    if (resolved === undefined || resolved === null) {
+      throw new Error('authkit_client: the config provider resolved to nothing');
+    }
+    current = resolved;
+  }
+  if (isResolvedClientConfig(current)) return validateResolvedClientConfig(current);
+  if (isClientConfigInputValue(current)) return resolveClientConfigInput(current);
+  throw new Error(
+    'Config inválido em "config/authkit_client.ts". Use defineConfig de @adonis-agora/authkit-client.',
+  );
+}
+
 export function defineConfig(config: ClientConfigInput) {
   return configProvider.create(async (): Promise<ResolvedClientConfig> => {
-    const appCalls = resolveAppCalls(config.service, config.apps);
-    const store = config.backchannelLogout?.store;
-
-    // Compõe o callback de back-channel: o store grava a revogação; o callback do
-    // usuário (se houver) roda depois. Mantém retrocompat com `onBackchannelLogout`.
-    const userHook = config.onBackchannelLogout;
-    const onBackchannelLogout: BackchannelLogoutCallback | undefined =
-      store || userHook
-        ? async (event) => {
-            if (store) await store.revoke(event);
-            if (userHook) await userHook(event);
-          }
-        : undefined;
-
-    return {
-      issuer: config.issuer,
-      clientId: config.clientId,
-      clientSecret: config.clientSecret,
-      redirectUri: config.redirectUri,
-      resolverFactory: config.resolver,
-      resolveUser: config.resolveUser,
-      sessionKey: config.sessionKey ?? 'authkit',
-      scopes: config.scopes ?? ['openid', 'profile', 'email', 'offline_access', 'roles'],
-      globalRolesClaim: config.globalRolesClaim ?? 'roles',
-      onBackchannelLogout,
-      sessionIndex: config.sessionIndex,
-      backchannelStore: store,
-      resilience: config.resilience,
-      discovery:
-        config.discovery === false
-          ? false
-          : typeof config.discovery === 'object'
-            ? config.discovery
-            : {},
-      endpoints: config.endpoints,
-      tenancy: config.tenancy ?? {},
-      ...(config.accountConsole ? { accountConsole: config.accountConsole } : {}),
-      ...(config.orgLabels !== undefined ? { orgLabels: config.orgLabels } : {}),
-      ...(appCalls ? { appCalls } : {}),
-    };
+    return resolveClientConfigInput(config);
   });
 }

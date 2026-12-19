@@ -2310,6 +2310,72 @@ export function defineConfig(config: AuthServerConfigInput) {
   return describeStackUse(provider, () => authkitStackUses(config));
 }
 
+function isPlainConfigObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** A `configProvider` value (`configProvider.create(...)`), resolved again on reload. */
+export function isConfigProviderValue(
+  value: unknown,
+): value is { type?: unknown; resolver: (app: any) => unknown } {
+  return (
+    isPlainConfigObject(value) &&
+    'type' in value &&
+    typeof (value as { resolver?: unknown }).resolver === 'function'
+  );
+}
+
+/** A config already resolved by `defineConfig` (what `OidcService` consumes). */
+export function isResolvedServerConfig(value: unknown): value is ResolvedServerConfig {
+  return (
+    isPlainConfigObject(value) &&
+    typeof (value as { AdapterClass?: unknown }).AdapterClass === 'function' &&
+    'jwks' in value &&
+    'ttl' in value &&
+    'accountStore' in value &&
+    typeof (value as { issuer?: unknown }).issuer === 'string'
+  );
+}
+
+async function unwrapConfigProviders(app: ApplicationService, raw: unknown): Promise<unknown> {
+  let current: unknown = raw;
+  let depth = 0;
+  while (isConfigProviderValue(current)) {
+    if (++depth > 8) {
+      throw new Error('authkit: nested config providers are too deep');
+    }
+    const resolved = await configProvider.resolve<unknown>(app, current);
+    if (resolved === undefined || resolved === null) return null;
+    current = resolved;
+  }
+  return current;
+}
+
+/**
+ * Resolves what `config/authkit.ts` exports: a `configProvider` (from `defineConfig` or a custom
+ * one, possibly nested), a plain `AuthServerConfigInput` (wrapped through `defineConfig`), or an
+ * already-resolved config. Returns `null` when there is no config at all.
+ */
+export async function resolveServerConfigValue(
+  app: ApplicationService,
+  raw: unknown,
+): Promise<ResolvedServerConfig | null> {
+  if (raw === undefined || raw === null) return null;
+  const current = await unwrapConfigProviders(app, raw);
+  if (current === undefined || current === null) return null;
+  if (!isPlainConfigObject(current)) return null;
+  if (isResolvedServerConfig(current)) return current;
+  // Plain input object (`defineConfig` output shape): resolve it through the library's own
+  // `defineConfig` so validation/defaults/bindings run as they would from the config file.
+  if ('adapter' in current && typeof (current as { issuer?: unknown }).issuer === 'string') {
+    const provider = defineConfig(current as unknown as AuthServerConfigInput);
+    return (await unwrapConfigProviders(app, provider)) as ResolvedServerConfig | null;
+  }
+  // Back-compat: a provider may hand back a partial resolved object (boot tests do this); keep
+  // the previous behaviour of passing it through as-is.
+  return current as unknown as ResolvedServerConfig;
+}
+
 /**
  * What AuthKit runs on, for telescope's Architecture page: the OIDC adapters, the keystore, the
  * account/PAT/audit stores (they describe themselves), AuthKit's own tables when they live apart
