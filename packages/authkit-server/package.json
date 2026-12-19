@@ -153,7 +153,7 @@
     "@poppinss/ts-exec": "catalog:",
     "@tailwindcss/cli": "catalog:frontend",
     "@tailwindcss/vite": "catalog:frontend",
-    "@tanstack/charts": "1.5.0",
+    "@tanstack/charts": "1.5.1",
     "@tanstack/intent": "0.5.7",
     "@tanstack/react-query": "catalog:frontend",
     "@types/better-sqlite3": "9.6.0",
