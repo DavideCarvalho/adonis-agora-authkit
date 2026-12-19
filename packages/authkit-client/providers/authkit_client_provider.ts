@@ -3,8 +3,6 @@
 import '../container_bindings.js';
 import { randomUUID } from 'node:crypto';
 import type { SessionResolver } from '@adonis-agora/authkit-core';
-import { configProvider } from '@adonisjs/core';
-import { RuntimeException } from '@adonisjs/core/exceptions';
 import { HttpContext } from '@adonisjs/core/http';
 import type { ApplicationService } from '@adonisjs/core/types';
 import { decodeJwt, type JWTVerifyGetKey } from 'jose';
@@ -38,8 +36,13 @@ import {
   createAuthorizationRequest,
 } from '../src/authorization.js';
 import { validateLogoutToken } from '../src/backchannel_logout.js';
-import type { ResolvedClientConfig } from '../src/define_config.js';
 import {
+  type ResolvedClientConfig,
+  resolveClientConfigValue,
+  validateResolvedClientConfig,
+} from '../src/define_config.js';
+import {
+  clearDiscoveryCacheForIssuer,
   conventionEndpoints,
   discoverEndpoints,
   mergeEndpoints,
@@ -110,6 +113,35 @@ export interface AuthkitClientManagerDeps {
    * discovered `jwks_uri` (tests, or a JWKS shipped with the app).
    */
   keys?: JWTVerifyGetKey;
+  /**
+   * Provider-supplied resolver used by {@link AuthkitClientManager.reload}: no input re-resolves
+   * `config/authkit_client.ts` (including a `configProvider`); an input validates/applies that
+   * config directly.
+   *
+   * @internal
+   */
+  resolveConfig?: (input?: unknown) => Promise<ResolvedClientConfig>;
+}
+
+/** A stable print of the app-calls block (functions fixed at boot compare equal). */
+function appCallsFingerprint(calls: ResolvedClientConfig['appCalls']): string {
+  if (!calls) return '';
+  const catalog =
+    typeof calls.catalog === 'function'
+      ? `fn:${String((calls.catalog as { name?: unknown }).name ?? '')}`
+      : calls.catalog;
+  return JSON.stringify({
+    name: calls.name,
+    partition: calls.partition,
+    clientId: calls.clientId ?? null,
+    clientSecret: calls.clientSecret ?? null,
+    environment: calls.environment ?? null,
+    nodeHttp: calls.nodeHttp,
+    prewarmTimeoutMs: calls.prewarmTimeoutMs,
+    origins: [...calls.origins.entries()].sort(([a], [b]) => a.localeCompare(b)),
+    catalog: catalog ?? null,
+    catalogEndpoint: calls.catalogEndpoint ?? null,
+  });
 }
 
 /** The IdP as this client talks to it: its endpoints and the keys its tokens are signed with. */
@@ -120,6 +152,7 @@ interface ResolvedIdp {
 
 export class AuthkitClientManager {
   #resolverCache?: SessionResolver;
+  #config: ResolvedClientConfig;
   /**
    * Refreshes in-flight por sessionId (dedup thundering herd). A promise resolve com o
    * TokenSet renovado (já mesclado) ou `null` se falhou — nunca rejeita. Guarda também
@@ -127,40 +160,118 @@ export class AuthkitClientManager {
    */
   #refreshPromises = new Map<string, { refreshToken: string; promise: Promise<TokenSet | null> }>();
   #logger: AuthkitClientLogger;
+  /** Serializes concurrent reloads so the last applied config is consistent. */
+  #reloadQueue: Promise<void> = Promise.resolve();
   constructor(
-    private config: ResolvedClientConfig,
+    config: ResolvedClientConfig,
     private deps: AuthkitClientManagerDeps = {},
   ) {
+    this.#config = config;
     this.#logger = deps.logger ?? { warn: () => {} };
   }
 
   #extraResolvers = new WeakMap<ResolverFactory, Promise<SessionResolver>>();
 
-  #buildResolver(factory: ResolverFactory): Promise<SessionResolver> {
+  #buildResolver(config: ResolvedClientConfig, factory: ResolverFactory): Promise<SessionResolver> {
     return factory.resolver({
-      issuer: this.config.issuer,
-      clientId: this.config.clientId,
-      clientSecret: this.config.clientSecret,
-      sessionKey: this.config.sessionKey,
-      globalRolesClaim: this.config.globalRolesClaim,
+      issuer: config.issuer,
+      clientId: config.clientId,
+      clientSecret: config.clientSecret,
+      sessionKey: config.sessionKey,
+      globalRolesClaim: config.globalRolesClaim,
       endpoints: () => this.endpoints(),
       logger: this.#logger,
     });
   }
 
   async #getResolver(factory?: ResolverFactory): Promise<SessionResolver> {
-    if (factory && factory !== this.config.resolverFactory) {
+    const config = this.#config;
+    if (factory && factory !== config.resolverFactory) {
       let resolver = this.#extraResolvers.get(factory);
       if (!resolver) {
-        resolver = this.#buildResolver(factory);
+        resolver = this.#buildResolver(config, factory);
         this.#extraResolvers.set(factory, resolver);
       }
       return resolver;
     }
     if (!this.#resolverCache) {
-      this.#resolverCache = await this.#buildResolver(this.config.resolverFactory);
+      this.#resolverCache = await this.#buildResolver(config, config.resolverFactory);
     }
     return this.#resolverCache;
+  }
+
+  /**
+   * The resolved config currently served by this manager. The same manager instance is kept
+   * across {@link reload}, so callers holding it always read the new values here.
+   */
+  get config(): ResolvedClientConfig {
+    return this.#config;
+  }
+
+  /**
+   * Applies a new config without redeploy, IN PLACE (same manager / `services/main` singleton).
+   *
+   * - Without arguments: re-resolves the stored source `config/authkit_client.ts` (a
+   *   `configProvider` is run again; a plain object/input is re-read) through
+   *   {@link resolveClientConfigValue}.
+   * - With an argument: validates and applies that config directly (resolved config, input or
+   *   config provider).
+   *
+   * Validation and the next resolver build happen before the swap; if anything throws, the error
+   * propagates and the previous config, resolver, discovery cache and app-call/key caches keep
+   * working. Reload covers `issuer`, `clientId`, `clientSecret`, `redirectUri`, `scopes`,
+   * `sessionKey`, `globalRolesClaim`, `endpoints`/`discovery`/`resilience`, `resolver`/`resolveUser`,
+   * back-channel callbacks/store, tenancy, `accountConsole` and `orgLabels`; config-dependent
+   * caches are dropped: resolver, discovery (old/new issuer), app-caller verifier, key directory
+   * client, tenant tokens. Boot-wired `service`/`apps` changes are refused (the global
+   * calls-between-apps interceptor and middleware are installed at boot).
+   */
+  reload(nextConfig?: unknown): Promise<ResolvedClientConfig> {
+    const run = this.#reloadQueue.then(
+      () => this.#performReload(nextConfig),
+      () => this.#performReload(nextConfig),
+    );
+    this.#reloadQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  async #performReload(nextConfig?: unknown): Promise<ResolvedClientConfig> {
+    const previous = this.#config;
+    let next: ResolvedClientConfig;
+    if (this.deps.resolveConfig) {
+      next = await this.deps.resolveConfig(nextConfig);
+    } else if (nextConfig === undefined) {
+      throw new Error(
+        '[authkit-client] reload() without a config needs config/authkit_client.ts as a config provider (boot the AuthkitClientProvider first)',
+      );
+    } else {
+      next = await resolveClientConfigValue(undefined, nextConfig);
+    }
+    next = validateResolvedClientConfig(next);
+
+    if (appCallsFingerprint(previous.appCalls) !== appCallsFingerprint(next.appCalls)) {
+      throw new Error(
+        'authkit-client: changing `service`/`apps` on reload requires a restart (the calls-between-apps interceptor and middleware are wired at boot)',
+      );
+    }
+
+    // Build the next resolver BEFORE swapping so a throwing factory leaves the old one serving.
+    const nextResolver = await this.#buildResolver(next, next.resolverFactory);
+
+    // Atomic swap: same manager instance, all config-dependent caches dropped.
+    this.#config = next;
+    this.#resolverCache = nextResolver;
+    this.#extraResolvers = new WeakMap();
+    this.#appCallerVerifier = undefined;
+    this.#appKeysClient?.stop();
+    this.#appKeysClient = undefined;
+    this.#tenants.clear();
+    clearDiscoveryCacheForIssuer(previous.issuer);
+    clearDiscoveryCacheForIssuer(next.issuer);
+    return next;
   }
 
   /**
@@ -173,12 +284,12 @@ export class AuthkitClientManager {
    * before; the next call retries.
    */
   async endpoints(): Promise<OidcEndpoints> {
-    const { discovery, endpoints: overrides, issuer } = this.config;
+    const { discovery, endpoints: overrides, issuer } = this.#config;
     if (discovery === false) return mergeEndpoints(conventionEndpoints(issuer), overrides);
     return discoverEndpoints(issuer, {
       overrides,
       cacheTtlMs: discovery.cacheTtlMs,
-      resilience: this.config.resilience,
+      resilience: this.#config.resilience,
       fetchImpl: this.deps.fetchImpl,
       onError: 'throw',
     });
@@ -207,10 +318,10 @@ export class AuthkitClientManager {
     > = {},
   ): Promise<AuthorizationRequest> {
     return createAuthorizationRequest({
-      issuer: this.config.issuer,
-      clientId: this.config.clientId,
-      redirectUri: this.config.redirectUri,
-      scopes: options.scopes ?? this.config.scopes,
+      issuer: this.#config.issuer,
+      clientId: this.#config.clientId,
+      redirectUri: this.#config.redirectUri,
+      scopes: options.scopes ?? this.#config.scopes,
       extraParams: options.extraParams,
       maxAge: options.maxAge,
       endpoints: await this.endpoints(),
@@ -232,13 +343,13 @@ export class AuthkitClientManager {
     const { endpoints, keys } = await this.#idp();
     return completeAuthorization({
       ...params,
-      issuer: this.config.issuer,
-      clientId: this.config.clientId,
-      clientSecret: this.config.clientSecret,
-      redirectUri: this.config.redirectUri,
+      issuer: this.#config.issuer,
+      clientId: this.#config.clientId,
+      clientSecret: this.#config.clientSecret,
+      redirectUri: this.#config.redirectUri,
       endpoints,
       idToken: { keys },
-      resilience: this.config.resilience,
+      resilience: this.#config.resilience,
     });
   }
 
@@ -251,13 +362,13 @@ export class AuthkitClientManager {
     return validateIdToken(idToken, {
       ...options,
       issuer: endpoints.issuer,
-      clientId: this.config.clientId,
+      clientId: this.#config.clientId,
       keys,
     });
   }
 
   get clientConfig(): ResolvedClientConfig {
-    return this.config;
+    return this.#config;
   }
 
   /**
@@ -265,7 +376,7 @@ export class AuthkitClientManager {
    * (RP-initiated) como `id_token_hint` ao redirecionar para `end_session_endpoint`.
    */
   getIdToken(ctx: HttpContext): string | undefined {
-    const tokenSet = (ctx as CtxWithSession).session?.get(this.config.sessionKey) as
+    const tokenSet = (ctx as CtxWithSession).session?.get(this.#config.sessionKey) as
       | TokenSet
       | undefined;
     return tokenSet?.idToken || undefined;
@@ -289,7 +400,7 @@ export class AuthkitClientManager {
   async maybeRefresh(ctx: HttpContext, deps: RefreshDeps = {}): Promise<void> {
     const session = (ctx as CtxWithSession).session;
     if (!session) return;
-    const tokenSet = session.get(this.config.sessionKey) as TokenSet | undefined;
+    const tokenSet = session.get(this.#config.sessionKey) as TokenSet | undefined;
     const refreshToken = tokenSet?.refreshToken;
     if (!tokenSet || !refreshToken) return;
 
@@ -309,7 +420,7 @@ export class AuthkitClientManager {
       if (inFlight && inFlight.refreshToken === refreshToken) {
         const refreshed = await inFlight.promise;
         if (refreshed) {
-          session.put(this.config.sessionKey, {
+          session.put(this.#config.sessionKey, {
             ...refreshed,
             // O vínculo é por sessão (mesmo sessionId → mesmo vínculo); mantém o desta
             // request e só cai no do refresh se esta não tiver.
@@ -326,14 +437,14 @@ export class AuthkitClientManager {
     // renovação falhou — aí o TokenSet original fica como está (o resolver decide).
     const promise: Promise<TokenSet | null> = this.#renew(tokenSet, refreshToken, deps)
       .then((renewed) => {
-        session.put(this.config.sessionKey, renewed);
+        session.put(this.#config.sessionKey, renewed);
         return renewed;
       })
       .catch((error: unknown) => {
         // Still best-effort — the resolver handles the expired session — but no
         // longer silent: a misconfigured token endpoint used to fail here forever.
         this.#logger.warn(
-          { err: error, issuer: this.config.issuer },
+          { err: error, issuer: this.#config.issuer },
           'authkit-client: token refresh failed; keeping the current token set',
         );
         return null;
@@ -363,20 +474,20 @@ export class AuthkitClientManager {
   async #renew(tokenSet: TokenSet, refreshToken: string, deps: RefreshDeps): Promise<TokenSet> {
     const { endpoints, keys } = await this.#idp();
     const next = await refreshTokens({
-      issuer: this.config.issuer,
-      clientId: this.config.clientId,
-      clientSecret: this.config.clientSecret,
+      issuer: this.#config.issuer,
+      clientId: this.#config.clientId,
+      clientSecret: this.#config.clientSecret,
       refreshToken,
       tokenEndpoint: endpoints.tokenEndpoint,
       fetchImpl: deps.fetchImpl,
-      resilience: this.config.resilience,
+      resilience: this.#config.resilience,
     });
     // OIDC Core §12.2: a re-issued id_token must be valid and about the same
     // end-user. No nonce here — none is sent on refresh.
     if (next.idToken) {
       await validateIdToken(next.idToken, {
         issuer: endpoints.issuer,
-        clientId: this.config.clientId,
+        clientId: this.#config.clientId,
         keys,
         subject: subjectOf(tokenSet.idToken),
       });
@@ -413,7 +524,7 @@ export class AuthkitClientManager {
     } catch (error) {
       // Not the token's fault: tell the OP to retry instead of rejecting it.
       this.#logger.warn(
-        { err: error, issuer: this.config.issuer },
+        { err: error, issuer: this.#config.issuer },
         'authkit-client: back-channel logout received while discovery is failing',
       );
       return response.status(503).send({ error: 'temporarily_unavailable' });
@@ -423,7 +534,7 @@ export class AuthkitClientManager {
     try {
       validated = await validateLogoutToken(token, {
         issuer: idp.endpoints.issuer,
-        clientId: this.config.clientId,
+        clientId: this.#config.clientId,
         keys: idp.keys,
       });
     } catch {
@@ -431,14 +542,14 @@ export class AuthkitClientManager {
     }
 
     // Atualiza o índice local (se configurado) — revoga as sessões mapeadas.
-    const index = this.config.sessionIndex;
+    const index = this.#config.sessionIndex;
     if (index) {
       if (validated.sid) await index.revokeBySid(validated.sid);
       else if (validated.sub) await index.revokeBySub(validated.sub);
     }
 
     // Delega ao host a destruição efetiva das sessões locais.
-    await this.config.onBackchannelLogout?.({
+    await this.#config.onBackchannelLogout?.({
       sid: validated.sid,
       sub: validated.sub,
     });
@@ -454,14 +565,14 @@ export class AuthkitClientManager {
   async handleAccountExtensions(ctx: HttpContext): Promise<unknown> {
     const { request, response } = ctx;
     response.header('Cache-Control', 'no-store');
-    const settings = this.config.accountConsole;
+    const settings = this.#config.accountConsole;
     if (!settings?.remote) return response.status(404).send({ error: { code: 'not_found' } });
     let idp: ResolvedIdp;
     try {
       idp = await this.#idp();
     } catch (error) {
       this.#logger.warn(
-        { err: error, issuer: this.config.issuer },
+        { err: error, issuer: this.#config.issuer },
         'authkit-client: account extensions called while discovery is failing',
       );
       return response.status(503).send({ error: { code: 'temporarily_unavailable' } });
@@ -479,7 +590,7 @@ export class AuthkitClientManager {
       rawBody: typeof raw === 'string' ? raw : null,
       extensions: typeof registry.extensions === 'function' ? registry.extensions() : [],
       contract: registry.contract,
-      verifier: { issuer: idp.endpoints.issuer, clientId: this.config.clientId, keys: idp.keys },
+      verifier: { issuer: idp.endpoints.issuer, clientId: this.#config.clientId, keys: idp.keys },
       config: settings,
       make: (binding) => resolver.make(binding as never),
       log: (message) => this.#logger.warn({}, message),
@@ -490,7 +601,7 @@ export class AuthkitClientManager {
 
   /** Chave de sessão onde o token set ORIGINAL fica guardado durante a impersonação. */
   get #impersonatorKey(): string {
-    return `${this.config.sessionKey}_impersonator`;
+    return `${this.#config.sessionKey}_impersonator`;
   }
 
   /**
@@ -502,18 +613,18 @@ export class AuthkitClientManager {
   async impersonate(ctx: HttpContext, requestedSubject: string): Promise<void> {
     const session = (ctx as CtxWithSession).session;
     if (!session) throw new Error('Sem sessão ativa para impersonar a partir dela');
-    const current = session.get(this.config.sessionKey) as TokenSet | undefined;
+    const current = session.get(this.#config.sessionKey) as TokenSet | undefined;
     if (!current?.accessToken) {
       throw new Error('Sem sessão ativa para impersonar a partir dela');
     }
     const impersonated = await exchangeToken({
-      issuer: this.config.issuer,
-      clientId: this.config.clientId,
-      clientSecret: this.config.clientSecret,
+      issuer: this.#config.issuer,
+      clientId: this.#config.clientId,
+      clientSecret: this.#config.clientSecret,
       subjectToken: current.accessToken,
       requestedSubject,
       tokenEndpoint: (await this.endpoints()).tokenEndpoint,
-      resilience: this.config.resilience,
+      resilience: this.#config.resilience,
     });
     // Vínculo: o mesmo nonce nos dois lados. O lado ATIVO mora dentro do token set
     // da sessão, o único slot que todo caminho de fim-de-sessão já limpa.
@@ -522,7 +633,7 @@ export class AuthkitClientManager {
       tokenSet: current,
       binding,
     } satisfies ParkedImpersonation);
-    session.put(this.config.sessionKey, { ...impersonated, impersonationBinding: binding });
+    session.put(this.#config.sessionKey, { ...impersonated, impersonationBinding: binding });
   }
 
   /**
@@ -562,18 +673,18 @@ export class AuthkitClientManager {
     if (raw === undefined || raw === null) return false;
 
     const parked = readParked(raw);
-    const live = session.get(this.config.sessionKey) as TokenSet | undefined;
+    const live = session.get(this.#config.sessionKey) as TokenSet | undefined;
 
     // `parked === null` cobre o formato pré-0.15 (TokenSet cru, sem vínculo nenhum):
     // é justamente a credencial que não dá pra atribuir. Recusada como qualquer outra.
     if (!parked || !live?.impersonationBinding || live.impersonationBinding !== parked.binding) {
       session.forget(this.#impersonatorKey);
-      session.forget(this.config.sessionKey);
+      session.forget(this.#config.sessionKey);
       return false;
     }
 
     const { impersonationBinding: _binding, ...original } = parked.tokenSet;
-    session.put(this.config.sessionKey, original satisfies TokenSet);
+    session.put(this.#config.sessionKey, original satisfies TokenSet);
     session.forget(this.#impersonatorKey);
     return true;
   }
@@ -588,7 +699,7 @@ export class AuthkitClientManager {
     if (!session) return false;
     const parked = readParked(session.get(this.#impersonatorKey));
     if (!parked) return false;
-    const live = session.get(this.config.sessionKey) as TokenSet | undefined;
+    const live = session.get(this.#config.sessionKey) as TokenSet | undefined;
     return live?.impersonationBinding === parked.binding;
   }
 
@@ -604,14 +715,14 @@ export class AuthkitClientManager {
   endSession(ctx: HttpContext): void {
     const session = (ctx as CtxWithSession).session;
     if (!session) return;
-    session.forget(this.config.sessionKey);
+    session.forget(this.#config.sessionKey);
     session.forget(this.#impersonatorKey);
     // A sessão acabou localmente: o índice do back-channel não precisa mais dela.
     const sessionId = (session as { sessionId?: unknown }).sessionId;
-    const unregister = this.config.sessionIndex?.unregister;
+    const unregister = this.#config.sessionIndex?.unregister;
     if (unregister && typeof sessionId === 'string' && sessionId !== '') {
       Promise.resolve()
-        .then(() => unregister.call(this.config.sessionIndex, sessionId))
+        .then(() => unregister.call(this.#config.sessionIndex, sessionId))
         .catch((error) => {
           this.#logger.warn(
             { err: error },
@@ -636,7 +747,7 @@ export class AuthkitClientManager {
     const session = (ctx as CtxWithSession).session;
     if (!session) return;
     session.forget(this.#impersonatorKey);
-    session.put(this.config.sessionKey, tokenSet);
+    session.put(this.#config.sessionKey, tokenSet);
   }
 
   /**
@@ -646,9 +757,9 @@ export class AuthkitClientManager {
    * is `resolvers.jwt()` (local verify, no network).
    */
   eagerTenancy(): boolean {
-    const eager = this.config.tenancy?.eager;
+    const eager = this.#config.tenancy?.eager;
     if (typeof eager === 'boolean') return eager;
-    return this.config.resolverFactory?.kind === 'jwt' && contextTenancyEnabled();
+    return this.#config.resolverFactory?.kind === 'jwt' && contextTenancyEnabled();
   }
 
   /**
@@ -657,7 +768,7 @@ export class AuthkitClientManager {
    * context is not installed.
    */
   installOrgLabeler(): boolean {
-    const cfg = this.config;
+    const cfg = this.#config;
     if (cfg.orgLabels === false || !cfg.clientSecret) return false;
     const options = cfg.orgLabels ?? {};
     return installOrgLabeler(
@@ -677,12 +788,12 @@ export class AuthkitClientManager {
    * `null` when `service` is not configured.
    */
   appCallerVerifier(): AppCallerVerifier | null {
-    const calls = this.config.appCalls;
+    const calls = this.#config.appCalls;
     if (!calls) return null;
     if (this.#appCallerVerifier) return this.#appCallerVerifier;
-    const { discovery, endpoints: overrides } = this.config;
+    const { discovery, endpoints: overrides } = this.#config;
     this.#appCallerVerifier = new AppCallerVerifier({
-      issuer: this.config.issuer,
+      issuer: this.#config.issuer,
       name: calls.name,
       ...(calls.environment ? { environment: calls.environment } : {}),
       discovery: {
@@ -690,7 +801,7 @@ export class AuthkitClientManager {
         ...(discovery !== false && discovery.cacheTtlMs !== undefined
           ? { cacheTtlMs: discovery.cacheTtlMs }
           : {}),
-        ...(this.config.resilience ? { resilience: this.config.resilience } : {}),
+        ...(this.#config.resilience ? { resilience: this.#config.resilience } : {}),
         ...(this.deps.fetchImpl ? { fetchImpl: this.deps.fetchImpl } : {}),
       },
     });
@@ -719,10 +830,10 @@ export class AuthkitClientManager {
    * `service` with credentials.
    */
   publishAppCatalog(): (() => void) | null {
-    const calls = this.config.appCalls;
+    const calls = this.#config.appCalls;
     if (!calls?.clientId || !calls.clientSecret || calls.catalog === false) return null;
     return publishAppCatalogInBackground({
-      issuer: this.config.issuer,
+      issuer: this.#config.issuer,
       clientId: calls.clientId,
       clientSecret: calls.clientSecret,
       source: calls.catalog,
@@ -763,11 +874,11 @@ export class AuthkitClientManager {
 
   #appKeys(): AppKeysClient | null {
     if (this.#appKeysClient !== undefined) return this.#appKeysClient;
-    const calls = this.config.appCalls;
+    const calls = this.#config.appCalls;
     this.#appKeysClient =
       calls?.clientId && calls.clientSecret
         ? new AppKeysClient({
-            issuer: this.config.issuer,
+            issuer: this.#config.issuer,
             clientId: calls.clientId,
             clientSecret: calls.clientSecret,
             ...(this.deps.fetchImpl ? { fetch: this.deps.fetchImpl } : {}),
@@ -784,7 +895,7 @@ export class AuthkitClientManager {
 
   /** The resolved calls-between-apps config, or `undefined` without `service`. */
   appCallsConfig() {
-    return this.config.appCalls;
+    return this.#config.appCalls;
   }
 
   /** The service tokens of calls between apps, once {@link installAppCalls} ran. */
@@ -808,19 +919,19 @@ export class AuthkitClientManager {
   tenantOf(resource: string): AuthkitTenant {
     const existing = this.#tenants.get(resource);
     if (existing) return existing;
-    const { discovery, endpoints: overrides, issuer } = this.config;
+    const { discovery, endpoints: overrides, issuer } = this.#config;
     const tokenEndpoint =
       overrides?.tokenEndpoint ??
       (discovery === false ? conventionEndpoints(issuer).tokenEndpoint : undefined);
     const tenant = createTenantOf(resource, {
       issuer,
-      calls: this.config.appCalls,
+      calls: this.#config.appCalls,
       ...(tokenEndpoint ? { tokenEndpoint } : {}),
       ...(this.deps.fetchImpl ? { fetch: this.deps.fetchImpl } : {}),
       ...(discovery !== false && discovery.cacheTtlMs !== undefined
         ? { cacheTtlMs: discovery.cacheTtlMs }
         : {}),
-      ...(this.config.resilience ? { resilience: this.config.resilience } : {}),
+      ...(this.#config.resilience ? { resilience: this.#config.resilience } : {}),
     });
     this.#tenants.set(resource, tenant);
     return tenant;
@@ -831,9 +942,9 @@ export class AuthkitClientManager {
   #installedAppCalls: InstalledAppCalls | undefined;
 
   installAppCalls(): InstalledAppCalls | null {
-    const calls = this.config.appCalls;
+    const calls = this.#config.appCalls;
     if (!calls) return null;
-    const { discovery, endpoints: overrides, issuer } = this.config;
+    const { discovery, endpoints: overrides, issuer } = this.#config;
     const tokenEndpoint =
       overrides?.tokenEndpoint ??
       (discovery === false ? conventionEndpoints(issuer).tokenEndpoint : undefined);
@@ -856,11 +967,11 @@ export class AuthkitClientManager {
     options: { resolver?: ResolverFactory } = {},
   ): Promise<Authenticator> {
     const resolver = await this.#getResolver(options.resolver);
-    const sessionKey = this.config.sessionKey;
+    const sessionKey = this.#config.sessionKey;
     return new Authenticator(ctx, {
       resolver,
-      resolveUser: this.config.resolveUser,
-      tenancy: this.config.tenancy,
+      resolveUser: this.#config.resolveUser,
+      tenancy: this.#config.tenancy,
       getAccessToken: () => {
         const tokenSet = (ctx as CtxWithSession).session?.get(sessionKey) as TokenSet | undefined;
         return tokenSet?.accessToken;
@@ -876,21 +987,28 @@ export default class AuthkitClientProvider {
   #stopCatalog: (() => void) | undefined;
   #readyManager: AuthkitClientManager | undefined;
 
+  /**
+   * Live config reload without redeploy: delegates to the singleton manager's `reload()`
+   * (`nextConfig` applies a config directly; omitted re-resolves `config/authkit_client.ts`).
+   */
+  async reload(nextConfig?: unknown): Promise<ResolvedClientConfig> {
+    const manager = await this.app.container.make(AuthkitClientManager);
+    return manager.reload(nextConfig);
+  }
+
   register() {
     // `ctx.agora` (the request context shared by the Agora libs) is always an object.
     installAgoraContext(HttpContext as never);
     // Bound by class, like the first-party packages do, so `@inject()` works with
     // `AuthkitClientManager` as a constructor type.
+    const resolveConfig = (input?: unknown): Promise<ResolvedClientConfig> => {
+      const raw = input === undefined ? this.app.config.get('authkit_client') : input;
+      return resolveClientConfigValue(this.app, raw);
+    };
     this.app.container.singleton(AuthkitClientManager, async (resolver) => {
-      const value = this.app.config.get('authkit_client');
-      const config = (await configProvider.resolve(this.app, value)) as ResolvedClientConfig | null;
-      if (!config) {
-        throw new RuntimeException(
-          'Config inválido em "config/authkit_client.ts". Use defineConfig de @adonis-agora/authkit-client.',
-        );
-      }
+      const config = await resolveConfig();
       const logger = await resolver.make('logger');
-      return new AuthkitClientManager(config, { logger });
+      return new AuthkitClientManager(config, { logger, resolveConfig });
     });
     // The string key resolves the class binding on every lookup — the same singleton — rather
     // than being an `alias`: the container follows an alias before it checks bound values, so

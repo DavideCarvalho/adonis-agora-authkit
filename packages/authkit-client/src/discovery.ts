@@ -320,6 +320,17 @@ function assertRequired(
   }
 }
 
+/**
+ * Drops the cached discovery document (and any in-flight fetch) for one issuer. Called by
+ * `AuthkitClientManager.reload()` so a config reload re-reads endpoints instead of serving the
+ * previous document until its TTL expires.
+ */
+export function clearDiscoveryCacheForIssuer(issuer: string): void {
+  const base = issuer.replace(/\/$/, '');
+  cache.delete(base);
+  inflight.delete(base);
+}
+
 /** Clears the discovery cache (tests). */
 export function __clearDiscoveryCacheForTests(): void {
   cache.clear();

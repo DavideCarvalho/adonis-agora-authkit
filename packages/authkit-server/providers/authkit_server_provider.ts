@@ -13,13 +13,16 @@
 import '../types.js';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { configProvider } from '@adonisjs/core';
 import { RuntimeException } from '@adonisjs/core/exceptions';
 import type { ApplicationService } from '@adonisjs/core/types';
 import { setBootedApp } from '../services/booted_app.js';
 import { accountExtensionRegistry } from '../src/account/mount.js';
 import { keystoreCodec } from '../src/crypto/authkit_crypto.js';
-import { defaultEncryptForStore, type ResolvedServerConfig } from '../src/define_config.js';
+import {
+  defaultEncryptForStore,
+  type ResolvedServerConfig,
+  resolveServerConfigValue,
+} from '../src/define_config.js';
 import { authkitDoctorChecks } from '../src/doctor/agora_checks.js';
 import { registerDoctorChecks } from '../src/doctor/agora_doctor.js';
 import { resolveAppKey } from '../src/host/app_key.js';
@@ -42,7 +45,20 @@ import {
 } from '../src/service_tenants/app_graph.js';
 
 export default class AuthkitServerProvider {
+  #service: OidcService | undefined;
+  /** Last successful resolution of `config/authkit.ts` for boot-time factories (reload is fresh). */
+  #cachedConfig: ResolvedServerConfig | undefined;
   constructor(protected app: ApplicationService) {}
+
+  /**
+   * Live config reload without redeploy: delegates to the singleton service's `reload()`
+   * (`nextConfig` applies a config directly; omitted re-resolves `config/authkit.ts`).
+   */
+  async reload(nextConfig?: unknown): Promise<ResolvedServerConfig> {
+    const service =
+      this.#service ?? ((await this.app.container.make('authkit.server')) as OidcService);
+    return service.reload(nextConfig);
+  }
 
   async boot() {
     // `node ace agora:doctor` reads these after boot, from the registry every @adonis-agora lib
@@ -146,9 +162,56 @@ export default class AuthkitServerProvider {
     }
   }
 
-  async #resolveConfig(): Promise<ResolvedServerConfig | null> {
-    const value = this.app.config.get('authkit');
-    return (await configProvider.resolve(this.app, value)) as ResolvedServerConfig | null;
+  async #resolveConfig(raw?: unknown, fresh = false): Promise<ResolvedServerConfig | null> {
+    const fromSource = raw === undefined;
+    if (fromSource && !fresh && this.#cachedConfig) return this.#cachedConfig;
+    const value = fromSource ? this.app.config.get('authkit') : raw;
+    const resolved = await resolveServerConfigValue(this.app, value);
+    // Cache only successful resolutions of the config file source; a retry after boot failure
+    // (`provider_boot_late_config`) still re-runs it, and `reload()` always resolves fresh.
+    if (resolved && fromSource) this.#cachedConfig = resolved;
+    return resolved;
+  }
+
+  /**
+   * What a successful config reload updates outside the OidcService itself: the settings locks /
+   * read-only keys derived from config, the MCP-clients settings source (schema location), and
+   * the container bindings for the stores and metrics recorder. Boot-wired pieces (routes,
+   * authHostConfig stash, extensions' `boot()`, federated channels) stay as configured at boot.
+   */
+  async #applyConfigReload(next: ResolvedServerConfig): Promise<void> {
+    const { setLockedSettingKeys, setReadOnlySettingKeys, deriveReadOnlySettingKeys } =
+      await import('../src/host/config_locks.js');
+    setLockedSettingKeys(next.lockedSettingKeys ?? []);
+    setReadOnlySettingKeys(deriveReadOnlySettingKeys(next));
+
+    const { setMcpClientsSettingsSource } = await import('../src/mcp/mcp_clients.js');
+    let mcpSettings: RuntimeSettings | null | undefined;
+    const appRef = this.app;
+    setMcpClientsSettingsSource(async () => {
+      if (mcpSettings === undefined) {
+        const db = await appRef.container.make('lucid.db' as any).catch(() => null);
+        mcpSettings = db ? new RuntimeSettings(db, settingsLocation(next)) : null;
+      }
+      return mcpSettings;
+    });
+
+    try {
+      const container = this.app.container;
+      container.singleton('authkit.accountStore', async () => next.accountStore);
+      container.singleton('authkit.patStore', async () => {
+        if (!next.patStore) {
+          throw new RuntimeException(
+            'patStore não configurado em "config/authkit.ts" — necessário para fluxos de PAT.',
+          );
+        }
+        return next.patStore;
+      });
+      const service = this.#service;
+      if (service) container.singleton('authkit.metrics', async () => service.recorder);
+    } catch {
+      // A test double container may not expose re-binding; the service itself still switched.
+    }
   }
 
   /**
@@ -273,11 +336,7 @@ export default class AuthkitServerProvider {
     );
 
     this.app.container.singleton('authkit.server', async () => {
-      const configProviderValue = this.app.config.get('authkit');
-      const config = (await configProvider.resolve(
-        this.app,
-        configProviderValue,
-      )) as ResolvedServerConfig | null;
+      const config = await this.#resolveConfig();
       if (!config) {
         throw new RuntimeException(
           'Config inválido em "config/authkit.ts". Use o método defineConfig de @adonis-agora/authkit-server.',
@@ -329,23 +388,37 @@ export default class AuthkitServerProvider {
         keystoreManager = async () => buildManager();
       }
 
-      return new OidcService(config, appKey, metrics, {
+      const service = new OidcService(config, appKey, metrics, {
         jwksLoader,
         keystoreHead,
         keystoreManager,
+        resolveConfig: async (input) => {
+          const next = await this.#resolveConfig(input, input === undefined);
+          if (!next) {
+            throw new RuntimeException(
+              'Config inválido em "config/authkit.ts". Use o método defineConfig de @adonis-agora/authkit-server.',
+            );
+          }
+          return next;
+        },
+        createRecorder: async (next) => {
+          const { createMetricsRecorder } = await import('../src/observability/metrics_service.js');
+          return createMetricsRecorder(next.observability ?? {}, 'authkit-server');
+        },
+        onConfigReload: (next) => this.#applyConfigReload(next),
       });
+      this.#service = service;
+      return service;
     });
 
     this.app.container.singleton('authkit.metrics', async () => {
-      const value = this.app.config.get('authkit');
-      const config = (await configProvider.resolve(this.app, value)) as ResolvedServerConfig | null;
+      const config = await this.#resolveConfig();
       const { createMetricsRecorder } = await import('../src/observability/metrics_service.js');
       return createMetricsRecorder(config?.observability ?? {}, 'authkit-server');
     });
 
     this.app.container.singleton('authkit.accountStore', async () => {
-      const value = this.app.config.get('authkit');
-      const config = (await configProvider.resolve(this.app, value)) as ResolvedServerConfig | null;
+      const config = await this.#resolveConfig();
       if (!config?.accountStore) {
         throw new RuntimeException(
           'accountStore não configurado em "config/authkit.ts". Use defineConfig de @adonis-agora/authkit-server.',
@@ -355,8 +428,7 @@ export default class AuthkitServerProvider {
     });
 
     this.app.container.singleton('authkit.patStore', async () => {
-      const value = this.app.config.get('authkit');
-      const config = (await configProvider.resolve(this.app, value)) as ResolvedServerConfig | null;
+      const config = await this.#resolveConfig();
       if (!config?.patStore) {
         throw new RuntimeException(
           'patStore não configurado em "config/authkit.ts" — necessário para fluxos de PAT.',
@@ -374,9 +446,7 @@ export default class AuthkitServerProvider {
    */
   async start() {
     try {
-      const value = this.app.config.get('authkit');
-      if (!value) return;
-      const config = (await configProvider.resolve(this.app, value)) as ResolvedServerConfig | null;
+      const config = await this.#resolveConfig();
       if (!config?.schema?.autoManage) return;
 
       const db = await this.app.container.make('lucid.db' as any).catch(() => null);
@@ -467,12 +537,7 @@ export default class AuthkitServerProvider {
 
     // Resolve a connection do schema config para que RuntimeSettings use a mesma
     // conexão que o resto do authkit (mesmo padrão do expire_scan_command).
-    const value = this.app.config.get('authkit');
-    const config = value
-      ? ((await configProvider
-          .resolve(this.app, value)
-          .catch(() => null)) as ResolvedServerConfig | null)
-      : null;
+    const config = await this.#resolveConfig().catch(() => null);
     // RuntimeSettings sem request (mesmo padrão de expire_scan_command / security_notice_service).
     const settings = new RuntimeSettings(db, settingsLocation(config));
 

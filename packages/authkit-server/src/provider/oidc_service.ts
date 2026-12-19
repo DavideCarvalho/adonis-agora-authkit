@@ -10,7 +10,11 @@ import type {
   ResealOptions,
   SealedColumnReport,
 } from '../crypto/authkit_crypto.js';
-import type { ResolvedServerConfig } from '../define_config.js';
+import {
+  isConfigProviderValue,
+  isResolvedServerConfig,
+  type ResolvedServerConfig,
+} from '../define_config.js';
 import {
   normalizeActiveOrg,
   readActiveOrgFromKoaCtx,
@@ -33,6 +37,50 @@ import { wireProviderEvents } from '../observability/wire_provider_events.js';
 import { buildProvider, type SessionTtlHolder, type TokenTtlHolder } from './build_provider.js';
 import { createInteractionActions, type InteractionActions } from './interaction_actions.js';
 import { registerTokenExchange } from './token_exchange.js';
+
+/** Stable structural fingerprint: functions are boot-wired fixed points and compare equal. */
+function fingerprintValue(value: unknown): string {
+  const seen = new WeakSet<object>();
+  const walk = (current: unknown): unknown => {
+    if (typeof current === 'function') return '[function]';
+    if (current === null || typeof current !== 'object') return current;
+    if (seen.has(current)) return '[circular]';
+    seen.add(current);
+    if (Array.isArray(current)) return current.map(walk);
+    if (current instanceof Map) {
+      return [...current.entries()]
+        .map(([k, v]) => [walk(k), walk(v)])
+        .sort(([a], [b]) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    }
+    if (current instanceof Set) return [...current].map(walk).sort();
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(current).sort()) {
+      out[key] = walk((current as Record<string, unknown>)[key]);
+    }
+    return out;
+  };
+  return JSON.stringify(walk(value));
+}
+
+function assertValidServerConfig(config: unknown): asserts config is ResolvedServerConfig {
+  if (!isResolvedServerConfig(config)) {
+    throw new Error(
+      'authkit: config/authkit.ts resolved to an invalid config (expected the defineConfig result)',
+    );
+  }
+  if (!URL.canParse(config.issuer)) {
+    throw new Error(`authkit: \`issuer\` must be an absolute URL, got "${config.issuer}"`);
+  }
+  if (!config.jwks || !Array.isArray(config.jwks.keys)) {
+    throw new Error('authkit: `jwks` must resolve to { keys: [...] }');
+  }
+  if (!config.ttl || typeof config.ttl !== 'object') {
+    throw new Error('authkit: `ttl` must resolve to an object of token/session TTLs');
+  }
+  if (!config.accountStore || typeof config.accountStore !== 'object') {
+    throw new Error('authkit: `accountStore` is required in the resolved config');
+  }
+}
 
 export class OidcService {
   #provider!: ReturnType<typeof buildProvider>;
@@ -85,7 +133,7 @@ export class OidcService {
 
   /** Pathname do issuer sem barra final (ex.: `/oidc`). Vazio quando montado na raiz. */
   readonly mountPath: string;
-  readonly recorder: MetricsRecorder;
+  recorder: MetricsRecorder;
   /** Holder mutável dos TTLs de sessão OIDC (lido sincronamente pelo oidc-provider). */
   readonly sessionTtlHolder: SessionTtlHolder;
   /** Holder mutável dos TTLs de access/id/refresh tokens (lido sincronamente pelo oidc-provider). */
@@ -101,8 +149,20 @@ export class OidcService {
     keystoreManager?: () => Promise<KeystoreManager>;
     fetchMetadataDocument?: JsonFetcher;
     onMetadataDocumentRejected?: (clientId: string, reason: string) => void;
+    /**
+     * Provider-supplied resolver for {@link reload}: no input re-resolves `config/authkit.ts`
+     * (including a `configProvider`); an input validates/applies that config directly.
+     */
+    resolveConfig?: (input?: unknown) => Promise<ResolvedServerConfig>;
+    /** Rebuilds the metrics recorder when `observability` changes on reload (provider hook). */
+    createRecorder?: (config: ResolvedServerConfig) => Promise<MetricsRecorder>;
+    /** Provider hook after a config swap (settings locks, bound stores, settings source). */
+    onConfigReload?: (
+      next: ResolvedServerConfig,
+      previous: ResolvedServerConfig,
+    ) => void | Promise<void>;
   };
-  /** Mutex de serialização de reloadKeys: encadeia execuções para nunca sobrepor builds. */
+  /** Mutex de serialização de reloadKeys/reload: encadeia execuções para nunca sobrepor builds. */
   #reloadChain: Promise<void> = Promise.resolve();
   /** Mutex de serialização de rotateKeys: evita que duas rotações concorrentes se sobreponham. */
   #rotateChain: Promise<unknown> = Promise.resolve();
@@ -147,6 +207,13 @@ export class OidcService {
       fetchMetadataDocument?: JsonFetcher;
       /** Um Client ID Metadata Document foi recusado (log). */
       onMetadataDocumentRejected?: (clientId: string, reason: string) => void;
+      /** Provider-supplied resolver for {@link reload}. */
+      resolveConfig?: (input?: unknown) => Promise<ResolvedServerConfig>;
+      createRecorder?: (config: ResolvedServerConfig) => Promise<MetricsRecorder>;
+      onConfigReload?: (
+        next: ResolvedServerConfig,
+        previous: ResolvedServerConfig,
+      ) => void | Promise<void>;
     } = {},
   ) {
     this.#config = config;
@@ -173,8 +240,11 @@ export class OidcService {
     this.#buildAndWire(config.jwks);
   }
 
-  #buildAndWire(jwks: { keys: Record<string, any>[] }): void {
-    const config = this.#config;
+  #buildAndWire(
+    jwks: { keys: Record<string, any>[] },
+    config: ResolvedServerConfig = this.#config,
+    recorder: MetricsRecorder = this.recorder,
+  ): void {
     const provider = buildProvider(
       { ...config, jwks },
       {
@@ -265,7 +335,7 @@ export class OidcService {
       this.sessionTtlHolder,
       this.tokenTtlHolder,
     );
-    wireProviderEvents(provider, this.recorder);
+    wireProviderEvents(provider, recorder);
 
     // KILL SWITCH de impersonation (`admin.impersonation`, default `true`).
     // Com a flag em `false` o grant simplesmente NÃO EXISTE no provider — o
@@ -333,6 +403,17 @@ export class OidcService {
     this.#interactions = interactions;
     this.#publicJwks = toPublicJwks(jwks);
     this.#signingJwks = jwks;
+    this.#config = config;
+    this.recorder = recorder;
+  }
+
+  #enqueueReload<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.#reloadChain.then(task, task);
+    this.#reloadChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   /**
@@ -345,14 +426,165 @@ export class OidcService {
    * vez de executar em paralelo, evitando builds sobrepostos.
    */
   async reloadKeys(): Promise<void> {
-    const run = async () => {
+    return this.#enqueueReload(async () => {
       const loader = this.#deps.jwksLoader;
       if (!loader) return;
       const jwks = await loader();
-      this.#buildAndWire(jwks);
+      this.#buildAndWire(jwks, this.#config, this.recorder);
+    });
+  }
+
+  /**
+   * Applies a new config without redeploy, keeping this same {@link OidcService} instance (the
+   * `'authkit.server'` binding and the `services/main` singleton stay the same, and host code
+   * reading `service.config` sees the new values).
+   *
+   * - Without arguments: re-resolves `config/authkit.ts` (including a `configProvider`).
+   * - With a config: validates and applies that config directly.
+   *
+   * Validation and the new provider build happen before the swap; if anything throws, the error
+   * propagates and the previous config/provider keeps serving. Covers config-dependent runtime
+   * pieces: account/PAT stores, adapter/session adapter, audit/events, TTLs, branding, rate/
+   * lockout/runtime policy, features (passwordless, MFA, DPOP, PAR, device flow, organizations,
+   * service tenants, MCP clients, access tokens), social, custom login/MFA methods, whatsapp,
+   * email hooks, renderer, i18n, observability recorder, route-independent settings and their
+   * locks. Signing keys keep using the existing keystore hot-reload (`reloadKeys()` / rotation).
+   *
+   * Boot-wired changes are REFUSED with a clear error (previous config kept): `issuer`,
+   * `mountPath`/`routes` (mounted routes), `webauthn` RP fields (rpId/rpName/origin), `jwks`
+   * store/source, `admin`/`adminApi` enabled toggles, `social` presence, `headless`, `sudo.methods`
+   * list, `personalAgents` route prefix/extensions and `mcpClients` resources. Those need a restart.
+   */
+  reload(nextConfig?: unknown): Promise<ResolvedServerConfig> {
+    return this.#enqueueReload(() => this.#performConfigReload(nextConfig));
+  }
+
+  async #performConfigReload(nextConfig?: unknown): Promise<ResolvedServerConfig> {
+    const previous = this.#config;
+    let next: ResolvedServerConfig;
+    if (this.#deps.resolveConfig) {
+      next = await this.#deps.resolveConfig(nextConfig);
+    } else if (nextConfig === undefined) {
+      throw new Error(
+        '[authkit-server] reload() without a config needs config/authkit.ts as a config provider (boot the AuthkitServerProvider first)',
+      );
+    } else {
+      if (isConfigProviderValue(nextConfig)) {
+        throw new Error(
+          '[authkit-server] an un-resolved config provider needs the AuthkitServerProvider: call reload() on the booted service to resolve it',
+        );
+      }
+      const candidate = nextConfig as { adapter?: unknown; issuer?: unknown } | null;
+      if (
+        candidate &&
+        typeof candidate === 'object' &&
+        'adapter' in candidate &&
+        !isResolvedServerConfig(candidate)
+      ) {
+        throw new Error(
+          '[authkit-server] reload(config) with a plain config input needs the AuthkitServerProvider to resolve its adapter; pass the resolved config or call reload() on the provider-bound service',
+        );
+      }
+      next = nextConfig as ResolvedServerConfig;
+    }
+    assertValidServerConfig(next);
+    this.#assertReloadable(previous, next);
+
+    let nextRecorder = this.recorder;
+    if (fingerprintValue(previous.observability) !== fingerprintValue(next.observability)) {
+      if (!this.#deps.createRecorder) {
+        throw new Error(
+          'authkit: changing `observability` on reload requires the AuthkitServerProvider (the metrics recorder is created there)',
+        );
+      }
+      nextRecorder = await this.#deps.createRecorder(next);
+    }
+
+    // Use the currently active signing keys (keystore reload/rotation may be ahead of `next.jwks`).
+    this.#buildAndWire(this.#signingJwks, next, nextRecorder);
+
+    if (fingerprintValue(previous.ttl) !== fingerprintValue(next.ttl)) {
+      this.sessionTtlHolder.rememberSec = Math.max(1, next.ttl.session);
+      this.sessionTtlHolder.transientSec = Math.max(1, next.ttl.session);
+      this.tokenTtlHolder.accessTokenSec = Math.max(1, next.ttl.accessToken);
+      this.tokenTtlHolder.idTokenSec = Math.max(1, next.ttl.idToken);
+      this.tokenTtlHolder.refreshTokenSec = Math.max(1, next.ttl.refreshToken);
+    }
+    await this.#deps.onConfigReload?.(next, previous);
+    return next;
+  }
+
+  #assertReloadable(previous: ResolvedServerConfig, next: ResolvedServerConfig): void {
+    if (previous.issuer !== next.issuer) {
+      throw new Error(
+        'authkit: changing `issuer` on reload requires a restart (it is wired at boot)',
+      );
+    }
+    const unchanged = (field: string, before: unknown, after: unknown) => {
+      if (fingerprintValue(before) !== fingerprintValue(after)) {
+        throw new Error(
+          `authkit: changing \`${field}\` on reload requires a restart (it is wired at boot)`,
+        );
+      }
     };
-    this.#reloadChain = this.#reloadChain.then(run, run);
-    return this.#reloadChain;
+    if ((previous.mountPath ?? '/oidc') !== (next.mountPath ?? '/oidc')) {
+      throw new Error(
+        'authkit: changing `mountPath` on reload requires a restart (routes are mounted at boot)',
+      );
+    }
+    const nextIssuerPath = new URL(next.issuer).pathname.replace(/\/+$/, '');
+    if (nextIssuerPath !== this.mountPath) {
+      throw new Error(
+        'authkit: changing `mountPath` on reload requires a restart (routes are mounted at boot)',
+      );
+    }
+    unchanged('webauthn', previous.webauthn, next.webauthn);
+    unchanged('routes', previous.routes, next.routes);
+    unchanged('lockedRouteOptions', previous.lockedRouteOptions, next.lockedRouteOptions);
+    unchanged('jwks', previous.jwksConfig, next.jwksConfig);
+    unchanged('admin.enabled', previous.admin?.enabled, next.admin?.enabled);
+    unchanged('adminApi.enabled', previous.adminApi?.enabled, next.adminApi?.enabled);
+    if (Boolean(previous.social) !== Boolean(next.social)) {
+      throw new Error(
+        'authkit: changing `social` on reload requires a restart (routes are mounted at boot)',
+      );
+    }
+    unchanged('sudo.methods', previous.sudo?.methods, next.sudo?.methods);
+    unchanged(
+      'headless',
+      previous.headless ? { baseUrl: previous.headless.baseUrl } : undefined,
+      next.headless ? { baseUrl: next.headless.baseUrl } : undefined,
+    );
+    unchanged(
+      'personalAgents',
+      previous.personalAgents
+        ? {
+            prefix: previous.personalAgents.prefix,
+            extensions: previous.personalAgents.extensions?.map((e) => ({
+              id: e.id,
+              prefix: e.prefix,
+            })),
+          }
+        : undefined,
+      next.personalAgents
+        ? {
+            prefix: next.personalAgents.prefix,
+            extensions: next.personalAgents.extensions?.map((e) => ({
+              id: e.id,
+              prefix: e.prefix,
+            })),
+          }
+        : undefined,
+    );
+    unchanged(
+      'mcpClients',
+      previous.mcpClients
+        ? { allowed: previous.mcpClients.allowed, resources: previous.mcpClients.resources }
+        : undefined,
+      next.mcpClients
+        ? { allowed: next.mcpClients.allowed, resources: next.mcpClients.resources }
+        : undefined,
+    );
   }
 
   /** Idade (dias) da chave de assinatura corrente, ou null (sem keystore gerenciável). */

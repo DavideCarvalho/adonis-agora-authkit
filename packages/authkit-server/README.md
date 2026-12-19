@@ -47,6 +47,65 @@ O `configure` publica `config/authkit.ts`, o model `app/models/auth_user.ts`,
 o controller de interactions (`app/controllers/auth_interaction_controller.ts`) e
 registra o provider.
 
+## Live config reload (no redeploy)
+
+`config/authkit.ts` can stay a plain config object (or the `defineConfig(...)` provider it already
+exports), or export a `configProvider` from `@adonisjs/core` so its values are resolved again from
+another source (a config server, `@adonis-agora/config`) on every reload:
+
+```ts
+// config/authkit.ts
+import { configProvider } from '@adonisjs/core'
+import config from '@adonis-agora/config/services/main'
+import { adapters, defineConfig, lucidAccountStore } from '@adonis-agora/authkit-server'
+
+export default configProvider.create(async () =>
+  defineConfig({
+    issuer: config.authkit.issuer,
+    adapter: adapters.database({ connection: config.authkit.database }),
+    jwks: { source: 'managed' },
+    accountStore: lucidAccountStore({ connection: config.authkit.database }),
+    branding: config.authkit.branding,
+  })
+)
+```
+
+The `OidcService` singleton (`@adonis-agora/authkit-server/services/main`) exposes
+`reload(nextConfig?)` (also `AuthkitServerProvider.reload()` and `reload(nextConfig)` with a
+config passed directly). Without arguments it re-resolves `config/authkit.ts`; with an argument
+it validates and applies that config. The same service instance and `'authkit.server'` binding
+stay, so host controllers reading `service.config` see the new values. Validation and the next
+oidc-provider build happen before the swap: an invalid config or a failing build rejects and keeps
+the previous config working.
+
+Reload covers the config-dependent runtime pieces: account/PAT stores (and their container
+bindings), OIDC/session adapters, audit/events, TTLs, branding, rate-limit/lockout/runtime policy,
+passwordless, MFA, DPoP, PAR, device flow, organizations, service tenants, MCP clients, access
+tokens, social provider list, custom login/MFA methods, WhatsApp, mail hooks, renderer, i18n,
+the observability recorder, route-independent settings and their config locks (and the MCP
+clients settings source). Existing signing keys keep the keystore hot-reload/rotation
+(`reloadKeys()` / `authkit:key rotate`) unchanged.
+
+Boot-wired changes are refused with a clear error, keeping the previous config: `issuer`,
+`mountPath`/`routes`, `webauthn` RP fields (`rpId`/`rpName`/`origin`), `jwks` source/store,
+`admin.enabled`/`adminApi.enabled`, `social` presence, `headless`, `sudo.methods` list,
+`personalAgents` route prefix/extensions and `mcpClients` resources (plus mounted routes,
+extensions' `boot()` hooks and federated channels). Changing `issuer` or `webauthn` always needs
+a restart. In-flight requests finish on the config/provider they started with.
+
+Wire it to the config server's change events in a provider:
+
+```ts
+import authkit from '@adonis-agora/authkit-server/services/main'
+import config from '@adonis-agora/config/services/main'
+
+config.onChange('authkit.*', () => {
+  void authkit.reload().catch((error) => {
+    logger.warn({ err: error }, 'invalid authkit config; keeping the previous one')
+  })
+})
+```
+
 ## Montar as rotas OIDC
 
 ```ts
