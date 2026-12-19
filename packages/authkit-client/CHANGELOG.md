@@ -1,5 +1,11 @@
 # @adonis-agora/authkit-client
 
+## 1.2.0
+
+### Minor Changes
+
+- [#620](https://github.com/DavideCarvalho/adonis-agora-authkit/pull/620) [`861fbce`](https://github.com/DavideCarvalho/adonis-agora-authkit/commit/861fbce605fad107128d991901be75e9a9f8aa74) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - Support `configProvider` resolution and live config reload on the main singleton (`reload(nextConfig?)`), with validation, atomic swap, rollback to the previous config on failure, and boot-only field guards.
+
 ## 1.1.2
 
 ### Patch Changes
