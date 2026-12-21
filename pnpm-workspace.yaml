@@ -147,7 +147,7 @@ catalogs:
     "@tanstack/react-table": "9.3.1"
     "@hookform/resolvers": "7.0.22"
     "react-hook-form": "7.91.0"
-    "react-error-boundary": "6.1.6"
+    "react-error-boundary": "6.1.7"
     "react-i18next": "18.0.3"
     "react-day-picker": "10.0.3"
     "react-resizable-panels": "4.21.0"
