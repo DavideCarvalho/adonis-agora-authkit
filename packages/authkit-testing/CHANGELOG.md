@@ -1,5 +1,12 @@
 # @adonis-agora/authkit-testing
 
+## 1.0.4
+
+### Patch Changes
+
+- Updated dependencies [[`fca618d`](https://github.com/DavideCarvalho/adonis-agora-authkit/commit/fca618daea811c31e762c387b9a8fef0e8fbe882)]:
+  - @adonis-agora/authkit-core@1.1.0
+
 ## 1.0.3
 
 ### Patch Changes

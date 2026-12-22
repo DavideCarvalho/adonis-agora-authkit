@@ -1,5 +1,11 @@
 # @adonis-agora/authkit-core
 
+## 1.1.0
+
+### Minor Changes
+
+- [#634](https://github.com/DavideCarvalho/adonis-agora-authkit/pull/634) [`fca618d`](https://github.com/DavideCarvalho/adonis-agora-authkit/commit/fca618daea811c31e762c387b9a8fef0e8fbe882) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - The account data export includes what other packages keep. An account extension can declare `exportData(ctx)`, in the IdP's app or in one behind `accountConsole.remote`, and its data goes in the export's new `extensions`. What could not be read is listed in `incomplete` instead of being left out silently.
+
 ## 1.0.2
 
 ### Patch Changes
