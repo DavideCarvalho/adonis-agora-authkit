@@ -1,5 +1,11 @@
 # @adonis-agora/authkit-server
 
+## 1.3.1
+
+### Patch Changes
+
+- [#633](https://github.com/DavideCarvalho/adonis-agora-authkit/pull/633) [`4a1fbc8`](https://github.com/DavideCarvalho/adonis-agora-authkit/commit/4a1fbc8ecc9d9f6e7fcab47c4fd2d60d66ef9296) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - Reduce Redis round trips and payloads in the OIDC adapter and keystore vault: `upsert`/`revokeByGrantId` use pipelines with `SET ... PX`/`PEXPIRE` instead of `MULTI`/`EXEC` (4–6 commands become 1–3, revoke 7→5), and `RedisKeystoreVault.head()` now reads a small additive `<key>:version` token (with legacy fallback/backfill) instead of the full JWKS blob, cutting keystore poll bytes by >99%. `LucidKeystoreVault.head()` selects only `updated_at`.
+
 ## 1.3.0
 
 ### Minor Changes
