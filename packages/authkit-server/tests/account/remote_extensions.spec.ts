@@ -558,7 +558,7 @@ test.group('account export | data of the extensions', (group) => {
     cleanup,
   }) => {
     resetAccountConsoleState();
-    const registry = new AccountExtensionRegistryImpl({ production: false });
+    const registry = new AccountExtensionRegistryImpl({ production: () => false });
     registry.register(exporting('files', async (ctx) => ctx.locale));
     resetAccountExtensionRegistry(registry);
     cleanup(() => resetAccountExtensionRegistry());
