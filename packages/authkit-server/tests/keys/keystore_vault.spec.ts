@@ -89,14 +89,47 @@ test.group('LucidKeystoreVault', (group) => {
 });
 
 test.group('RedisKeystoreVault', () => {
-  test('read ausente → null; round-trip; head reflete mudança', async ({ assert }) => {
+  test('read ausente → null; round-trip; head usa a key de versão e muda no write', async ({
+    assert,
+  }) => {
     const client = new RedisMock();
+    await client.flushdb();
     const v = new RedisKeystoreVault(async () => client);
     assert.isNull(await v.read());
+    assert.isNull(await v.head());
     await v.write('blob-1');
     assert.equal(await v.read(), 'blob-1');
-    assert.equal(await v.head(), 'blob-1');
+    const head1 = await v.head();
+    assert.isString(head1);
+    assert.notEqual(head1, 'blob-1');
+    assert.equal(await v.head(), head1);
     await v.write('blob-2');
     assert.equal(await v.read(), 'blob-2');
+    assert.notEqual(await v.head(), head1);
+  });
+
+  test('head faz fallback num blob legado sem key de versão e faz backfill', async ({ assert }) => {
+    const client = new RedisMock();
+    await client.flushdb();
+    await client.set('authkit:jwks', 'legacy-blob');
+    const v = new RedisKeystoreVault(async () => client);
+    const head = await v.head();
+    assert.isString(head);
+    assert.equal(await v.head(), head);
+    // O blob legado continua intacto e a key de versão foi adicionada.
+    assert.equal(await v.read(), 'legacy-blob');
+    assert.equal(await client.get('authkit:jwks:version'), head);
+  });
+
+  test('writeIfAbsent só grava a versão quando o blob foi criado', async ({ assert }) => {
+    const client = new RedisMock();
+    await client.flushdb();
+    const v = new RedisKeystoreVault(async () => client);
+    await v.writeIfAbsent('first');
+    const head = await v.head();
+    assert.isString(head);
+    await v.writeIfAbsent('second');
+    assert.equal(await v.read(), 'first');
+    assert.equal(await v.head(), head);
   });
 });
