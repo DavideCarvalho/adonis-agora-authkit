@@ -48,7 +48,18 @@ export default class AuthkitServerProvider {
   #service: OidcService | undefined;
   /** Last successful resolution of `config/authkit.ts` for boot-time factories (reload is fresh). */
   #cachedConfig: ResolvedServerConfig | undefined;
+  #reloadPoller: KeystoreReloadPoller | undefined;
+  #stopKeystoreWatch: (() => void | Promise<void>) | undefined;
   constructor(protected app: ApplicationService) {}
+
+  /** Stops the keystore reload watcher/poller on application shutdown. */
+  async shutdown() {
+    this.#reloadPoller?.stop();
+    this.#reloadPoller = undefined;
+    const stop = this.#stopKeystoreWatch;
+    this.#stopKeystoreWatch = undefined;
+    if (stop) await Promise.resolve(stop()).catch(() => {});
+  }
 
   /**
    * Live config reload without redeploy: delegates to the singleton service's `reload()`
@@ -354,14 +365,19 @@ export default class AuthkitServerProvider {
       const jwksInput = config.jwksConfig;
       let jwksLoader: (() => Promise<{ keys: Record<string, any>[] }>) | undefined;
       let keystoreHead: (() => Promise<string | null>) | undefined;
+      let keystoreWatch:
+        | ((onChange: () => void) => Promise<(() => void | Promise<void>) | void>)
+        | undefined;
       let keystoreManager: (() => Promise<KeystoreManager>) | undefined;
       if (jwksInput?.source === 'managed' && jwksInput?.store) {
         const appRef = this.app;
-        const buildManager = async () => {
-          const vault = resolveKeystoreVault(jwksInput.store as any, {
+        const resolveVault = () =>
+          resolveKeystoreVault(jwksInput.store as any, {
             makePath: (p) => appRef.makePath(p),
             container: appRef.container,
           });
+        const buildManager = async () => {
+          const vault = resolveVault();
           const encrypt =
             (jwksInput as any).encrypt ?? defaultEncryptForStore(jwksInput.store as any);
           // best-effort (≠ boot, que lança): se a encryption sumir em runtime, o reload
@@ -385,12 +401,17 @@ export default class AuthkitServerProvider {
           const m = await buildManager();
           return m.head();
         };
+        keystoreWatch = async (onChange) => {
+          const vault = resolveVault();
+          return vault.watch ? vault.watch(onChange) : undefined;
+        };
         keystoreManager = async () => buildManager();
       }
 
       const service = new OidcService(config, appKey, metrics, {
         jwksLoader,
         keystoreHead,
+        keystoreWatch,
         keystoreManager,
         resolveConfig: async (input) => {
           const next = await this.#resolveConfig(input, input === undefined);
@@ -506,16 +527,36 @@ export default class AuthkitServerProvider {
   async #startKeystoreReloadPoll() {
     if (this.app.getEnvironment() !== 'web') return;
     const svc = await this.app.container.make('authkit.server').catch(() => null);
-    const headFn = svc?.keystoreHead;
-    if (!svc || !headFn) return;
+    if (!svc) return;
 
     const logger = await this.app.container.make('logger').catch(() => null);
+    // 2.x: push first — when the vault can watch, rotations propagate immediately and
+    // there is no idle head() GET every 60 s per instance.
+    if (svc.keystoreWatch) {
+      try {
+        const stop = await svc.keystoreWatch(() => {
+          void svc.reloadKeys().catch((err) => {
+            logger?.warn({ err }, 'authkit: keystore reload falhou (fail-safe)');
+          });
+        });
+        if (stop) {
+          this.#stopKeystoreWatch = stop;
+          return;
+        }
+      } catch (err) {
+        logger?.warn({ err }, 'authkit: keystore watch indisponível — usando poll (fail-safe)');
+      }
+    }
+
+    const headFn = svc.keystoreHead;
+    if (!headFn) return;
     const poller = new KeystoreReloadPoller({
       head: () => headFn(),
       reload: () => svc.reloadKeys(),
       intervalMs: 60_000,
       onError: (err) => logger?.warn({ err }, 'authkit: keystore reload poll falhou (fail-safe)'),
     });
+    this.#reloadPoller = poller;
     poller.start();
   }
 

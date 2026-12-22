@@ -119,17 +119,13 @@ export class RedisAdapter implements OidcAdapter {
 
   async consume(id: string): Promise<void> {
     const key = this.#key(id);
-    // GET + TTL in one round trip (a pipeline, read-only: nothing changes before the SET).
-    const results = await this.redis.pipeline().get(key).ttl(key).exec();
-    const [getError, data] = results?.[0] ?? [null, null];
-    if (getError) throw getError;
+    // 2.x: GET then SET ... KEEPTTL (2 commands instead of GET+TTL+SET = 3). Requires Redis
+    // >= 6.0 (KEEPTTL was added in 6.0); the remaining TTL is preserved server-side.
+    const data = await this.redis.get(key);
     if (!data) return;
-    const [ttlError, ttl] = results?.[1] ?? [null, -1];
-    if (ttlError) throw ttlError;
-    const found = JSON.parse(data as string) as OidcPayload;
+    const found = JSON.parse(data) as OidcPayload;
     found.consumed = Math.floor(Date.now() / 1000);
-    if ((ttl as number) > 0) await this.redis.set(key, JSON.stringify(found), 'EX', ttl as number);
-    else await this.redis.set(key, JSON.stringify(found));
+    await this.redis.set(key, JSON.stringify(found), 'KEEPTTL');
   }
 
   async destroy(id: string): Promise<void> {

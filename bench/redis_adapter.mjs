@@ -196,14 +196,67 @@ async function measureCounts(root, redis) {
     getsPerCall: Number(((headInfo.get ?? 0) / headCalls).toFixed(3)),
   };
 
-  // TTL checks (correctness of PX/PEXPIRE paths).
+  // 2.x keystore push watch: idle traffic over 5 poll intervals vs push propagation latency.
+  const watchVault = new RedisKeystoreVault(async () => redis, `${prefix}:watch-jwks`);
+  await watchVault.write(bigBlob);
+  const hasWatch = typeof watchVault.watch === 'function';
+  let notifications = 0;
+  let stopWatch;
+  if (hasWatch) {
+    stopWatch = await watchVault.watch(() => {
+      notifications++;
+    });
+  }
+  await redis.config('RESETSTAT');
+  for (let i = 0; i < 5; i++) {
+    // Baseline (poll): one head() GET per simulated poll interval; watch branch: nothing idle.
+    if (!hasWatch) await watchVault.head();
+  }
+  const idle = perOpStats(parseCommandStats(await redis.info('commandstats')), 1);
+  const propagationMs = [];
+  let totalNotifications = 0;
+  for (let i = 0; i < 5; i++) {
+    notifications = 0;
+    const start = process.hrtime.bigint();
+    await watchVault.write(`rotated-${i}`);
+    if (hasWatch) {
+      const deadline = Date.now() + 1000;
+      while (notifications === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      totalNotifications += notifications;
+    } else {
+      // Baseline detects a rotation on the next poll tick (up to 60 s later in production).
+      await watchVault.head();
+    }
+    propagationMs.push(Number(process.hrtime.bigint() - start) / 1e6);
+  }
+  if (stopWatch) await stopWatch();
+  counts['keystore push watch'] = {
+    supported: hasWatch,
+    idleCommandsOver5Polls: idle.billable,
+    idleCommands: idle.commands,
+    propagationMsMedian: Number(median(propagationMs).toFixed(2)),
+    propagationMsMin: Number(Math.min(...propagationMs).toFixed(2)),
+    propagationMsMax: Number(Math.max(...propagationMs).toFixed(2)),
+    notificationsReceived: totalNotifications,
+  };
+
+  // TTL checks (correctness of PX/PEXPIRE paths and KEEPTTL on consume).
   const ttlAdapter = adapter('Session');
   await ttlAdapter.upsert('ttl-s', { jti: 'ttl-s', uid: 'ttl-u' }, 120);
+  const ttlConsume = adapter('AuthorizationCode');
+  await ttlConsume.upsert('ttl-consume', { jti: 'ttl-consume' }, 600);
+  const consumePttlBefore = await redis.pttl(`${prefix}:AuthorizationCode:ttl-consume`);
+  await ttlConsume.consume('ttl-consume');
+  const consumePttlAfter = await redis.pttl(`${prefix}:AuthorizationCode:ttl-consume`);
   counts._ttl = {
     sessionKeyPttl: await redis.pttl(`${prefix}:Session:ttl-s`),
     uidKeyPttl: await redis.pttl(`${prefix}:uid:ttl-u`),
     accessTokenKeyPttl: await redis.pttl(`${prefix}:AccessToken:at-0`),
     grantKeyPttl: await redis.pttl(`${prefix}:grant:g-0`),
+    consumePttlBeforeMs: consumePttlBefore,
+    consumePttlAfterMs: consumePttlAfter,
   };
   return counts;
 }

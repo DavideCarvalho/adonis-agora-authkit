@@ -145,6 +145,8 @@ export class OidcService {
     jwksLoader?: () => Promise<{ keys: Record<string, any>[] }>;
     /** Token barato de mudança do cofre (kid/etag/mtime) p/ o poll. */
     keystoreHead?: () => Promise<string | null>;
+    /** 2.x: assinatura push do cofre; quando presente dispensa o poll de head(). */
+    keystoreWatch?: (onChange: () => void) => Promise<(() => void | Promise<void>) | void>;
     /** Fábrica do KeystoreManager (necessária para rotateKeys e keystoreAgeDays). */
     keystoreManager?: () => Promise<KeystoreManager>;
     fetchMetadataDocument?: JsonFetcher;
@@ -192,6 +194,13 @@ export class OidcService {
     return this.#deps.keystoreHead;
   }
 
+  /** @internal Assinatura push do cofre (usada pelo provider no lugar do poll). */
+  get keystoreWatch():
+    | ((onChange: () => void) => Promise<(() => void | Promise<void>) | void>)
+    | undefined {
+    return this.#deps.keystoreWatch;
+  }
+
   constructor(
     config: ResolvedServerConfig,
     appKey: string,
@@ -201,6 +210,8 @@ export class OidcService {
       jwksLoader?: () => Promise<{ keys: Record<string, any>[] }>;
       /** Token barato de mudança do cofre (kid/etag/mtime) p/ o poll. */
       keystoreHead?: () => Promise<string | null>;
+      /** 2.x: assinatura push do cofre; quando presente dispensa o poll de head(). */
+      keystoreWatch?: (onChange: () => void) => Promise<(() => void | Promise<void>) | void>;
       /** Fábrica do KeystoreManager (necessária para rotateKeys e keystoreAgeDays). */
       keystoreManager?: () => Promise<KeystoreManager>;
       /** Busca dos Client ID Metadata Documents (testes). Default: a busca à prova de SSRF. */

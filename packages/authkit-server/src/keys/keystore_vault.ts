@@ -17,6 +17,12 @@ export interface KeystoreVault {
    * boot de vários processos ao mesmo tempo converge para UMA chave em vez de cada um gravar a sua.
    */
   writeIfAbsent?(blob: string): Promise<void>;
+  /**
+   * 2.x: notificação push de mudanças do blob. Quando implementado, o provider chama `onChange`
+   * assim que outra instância escreve no cofre e dispensa o poll de `head()`. Retorna a função
+   * de cancelamento (assíncrona ou não). Opcional: cofres sem push continuam com o poll.
+   */
+  watch?(onChange: () => void): Promise<() => void | Promise<void>>;
 }
 
 /** Cofre em arquivo local (default; mode 0600). */
@@ -157,6 +163,10 @@ export class RedisKeystoreVault implements KeystoreVault {
     return `${this.key}:version`;
   }
 
+  #channel(): string {
+    return `${this.key}:changed`;
+  }
+
   async read(): Promise<string | null> {
     const client = await this.getClient();
     return (await client.get(this.key)) ?? null;
@@ -164,18 +174,58 @@ export class RedisKeystoreVault implements KeystoreVault {
 
   async write(blob: string): Promise<void> {
     const client = await this.getClient();
-    // Blob + version in one transaction so a poller never sees the new version
-    // while the blob still holds the previous value.
+    // Blob + version + push notification in one transaction so a watcher never sees the
+    // new version while the blob still holds the previous value, and reloads immediately.
+    const version = randomUUID();
     const multi = client.multi();
     multi.set(this.key, blob);
-    multi.set(this.#versionKey(), randomUUID());
+    multi.set(this.#versionKey(), version);
+    multi.publish(this.#channel(), version);
     await multi.exec();
   }
 
   async writeIfAbsent(blob: string): Promise<void> {
     const client = await this.getClient();
     const result = await client.set(this.key, blob, 'NX');
-    if (result === 'OK') await client.set(this.#versionKey(), randomUUID());
+    if (result === 'OK') {
+      const version = randomUUID();
+      await client.set(this.#versionKey(), version);
+      await client.publish(this.#channel(), version);
+    }
+  }
+
+  /**
+   * 2.x: assina o canal `<key>:changed` numa conexão dedicada e chama `onChange` a cada write
+   * (inclusive writes de outras instâncias). Erros da conexão de assinatura são engolidos para
+   * não derrubar o processo; o ioredis reassina automaticamente após reconectar.
+   */
+  async watch(onChange: () => void): Promise<() => Promise<void>> {
+    const client = await this.getClient();
+    const subscriber = client.duplicate();
+    const channel = this.#channel();
+    const handler = (received: string) => {
+      if (received === channel) onChange();
+    };
+    subscriber.on('message', handler);
+    subscriber.on('error', () => {});
+    await subscriber.subscribe(channel);
+    return async () => {
+      subscriber.off?.('message', handler);
+      try {
+        await subscriber.unsubscribe(channel);
+      } catch {
+        // already disconnected
+      }
+      try {
+        await subscriber.quit();
+      } catch {
+        try {
+          subscriber.disconnect?.();
+        } catch {
+          // already closed
+        }
+      }
+    };
   }
 
   async head(): Promise<string | null> {
@@ -312,6 +362,11 @@ export class LazyExternalVault implements KeystoreVault {
   async head(): Promise<string | null> {
     const v = await this.#resolve();
     return v.head ? v.head() : null;
+  }
+  async watch(onChange: () => void): Promise<() => void | Promise<void>> {
+    const v = await this.#resolve();
+    if (!v.watch) throw new Error('watch não suportado por este cofre');
+    return v.watch(onChange);
   }
 }
 

@@ -132,4 +132,46 @@ test.group('RedisKeystoreVault', () => {
     assert.equal(await v.read(), 'first');
     assert.equal(await v.head(), head);
   });
+
+  test('watch notifica writes e para após unsubscribe', async ({ assert }) => {
+    const client = new RedisMock();
+    await client.flushdb();
+    const v = new RedisKeystoreVault(async () => client, 'watch:jwks');
+    const tick = () => new Promise((r) => setTimeout(r, 20));
+    let calls = 0;
+    const stop = await v.watch(() => {
+      calls++;
+    });
+    await v.write('blob-1');
+    await tick();
+    assert.equal(calls, 1);
+    await v.write('blob-2');
+    await tick();
+    assert.equal(calls, 2);
+    await v.writeIfAbsent('ignored');
+    await tick();
+    assert.equal(calls, 2);
+    await stop();
+    await v.write('blob-3');
+    await tick();
+    assert.equal(calls, 2);
+  });
+
+  test('writeIfAbsent notifica o watch só quando cria o blob', async ({ assert }) => {
+    const client = new RedisMock();
+    await client.flushdb();
+    const v = new RedisKeystoreVault(async () => client, 'watch-absent:jwks');
+    const tick = () => new Promise((r) => setTimeout(r, 20));
+    let calls = 0;
+    const stop = await v.watch(() => {
+      calls++;
+    });
+    await v.writeIfAbsent('first');
+    await tick();
+    assert.equal(calls, 1);
+    await v.writeIfAbsent('second');
+    await tick();
+    assert.equal(calls, 1);
+    await stop();
+  });
 });
