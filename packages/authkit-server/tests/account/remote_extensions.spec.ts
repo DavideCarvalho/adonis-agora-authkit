@@ -17,6 +17,7 @@ import {
 } from 'jose';
 import { collectExtensionData } from '../../src/account/export_data.js';
 import { apiPage, postAction, showPage } from '../../src/account/http.js';
+import { resetAccountExtensionRegistry } from '../../src/account/mount.js';
 import { AccountExtensionRegistryImpl } from '../../src/account/registry.js';
 import {
   RemoteAccountExtensions,
@@ -493,7 +494,7 @@ test.group('account export | data of the extensions', (group) => {
     ...(exportData ? { exportData } : {}),
   });
   const collect = (config = {}) =>
-    collectExtensionData(ana as never, { accountConsole: config } as never, {
+    collectExtensionData(ana as never, { accountConsole: config, locale: 'pt-BR' } as never, {
       make: async () => null,
       log: () => {},
     });
@@ -552,10 +553,28 @@ test.group('account export | data of the extensions', (group) => {
     });
   });
 
-  test('a process without the console names the apps it cannot ask', async ({ assert }) => {
+  test('a process without the console asks its own extensions, and names the apps it cannot', async ({
+    assert,
+    cleanup,
+  }) => {
     resetAccountConsoleState();
+    const registry = new AccountExtensionRegistryImpl({ production: false });
+    registry.register(exporting('files', async (ctx) => ctx.locale));
+    resetAccountExtensionRegistry(registry);
+    cleanup(() => resetAccountExtensionRegistry());
     const answer = await collect({ remote: [{ clientId: 'app', url: 'https://app.test' }] });
-    assert.deepEqual(answer, { extensions: [], incomplete: [{ id: null, app: 'app' }] });
+    assert.deepEqual(answer, {
+      extensions: [{ id: 'files', app: null, data: 'pt-BR' }],
+      incomplete: [{ id: null, app: 'app' }],
+    });
+  });
+
+  test('turning the pages of an extension off does not leave its data out', async ({ assert }) => {
+    await idpWith({ local: [exporting('files', async () => 1)], extensions: [] });
+    setAccountConsoleState({ overrides: { files: false } });
+    assert.deepEqual((await collect({ extensions: { files: false } })).extensions, [
+      { id: 'files', app: null, data: 1 },
+    ]);
   });
 
   test('an app that exports nothing is never asked, and an unknown id is a 404', async ({

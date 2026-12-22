@@ -296,6 +296,7 @@ registry.register({
 ```
 
 - Return JSON, without secrets, with everything the account has in every organization: `ctx.activeOrg` is `null` here. Return `null` when there is nothing.
+- Turning the extension's pages off in `accountConsole.extensions` does not leave its data out.
 - It works the same in an app behind the IdP, with `accountConsole.remote`.
 - It has 30 seconds. An extension that fails, or an app that cannot be reached, is listed in the export's `incomplete`, so the person knows to ask again. The error itself is only logged.
 

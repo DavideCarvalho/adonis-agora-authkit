@@ -3,6 +3,7 @@ import type { AuthAccount } from '../accounts/account_store.js';
 import type { ResolvedServerConfig } from '../define_config.js';
 import { resolveAccountRoles } from '../host/account_roles.js';
 import type { AccountExtension, AccountExtensionContext } from './extension.js';
+import { accountExtensionRegistry } from './mount.js';
 import { accountExportState } from './runtime.js';
 
 /** What one package (in this app, or in one behind this IdP) keeps about the account. */
@@ -25,15 +26,17 @@ export interface AccountExportExtensions {
  */
 export async function collectExtensionData(
   account: AuthAccount,
-  cfg: Pick<ResolvedServerConfig, 'accountConsole'>,
+  cfg: Pick<ResolvedServerConfig, 'accountConsole'> & { locale?: string },
   options: { make: (binding: string) => Promise<any>; log?: (message: string) => void },
 ): Promise<AccountExportExtensions> {
   const log = options.log ?? ((message: string) => console.error(message));
-  const { registry, remote, overrides } = accountExportState();
+  const { registry, remote } = accountExportState();
   const out: AccountExportExtensions = { extensions: [], incomplete: [] };
 
   const targets: Array<{ app: string | null; extension: AccountExtension }> = [];
-  for (const extension of registry?.extensions() ?? []) targets.push({ app: null, extension });
+  // Without the console mounted (a worker), the extensions of this app are still registered.
+  for (const extension of (registry ?? accountExtensionRegistry()).extensions())
+    targets.push({ app: null, extension });
   if (remote) {
     for (const source of await remote.sources()) {
       if (!source.reached) out.incomplete.push({ id: null, app: source.clientId });
@@ -63,7 +66,7 @@ export async function collectExtensionData(
     tenant: null,
     subject,
     impersonatedBy: null,
-    locale: 'en',
+    locale: cfg.locale ?? 'en',
     query: {},
     url: () => '/',
     make: options.make,
@@ -72,7 +75,8 @@ export async function collectExtensionData(
 
   await Promise.all(
     targets.map(async ({ app, extension }) => {
-      if (!extension.exportData || overrides?.[extension.id] === false) return;
+      // Also of an extension whose pages the app turned off: what it keeps is still kept.
+      if (!extension.exportData) return;
       try {
         const data = await within(extension.exportData(ctx), ACCOUNT_EXPORT_TIMEOUT_MS);
         if (data !== null && data !== undefined) {
