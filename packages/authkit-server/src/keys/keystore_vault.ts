@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { assertSchemaSupported, createDbSchema } from '../schema/tables_location.js';
@@ -132,14 +133,16 @@ export class LucidKeystoreVault implements KeystoreVault {
     const conn = await this.getConn();
     assertSchemaSupported(conn, this.schema);
     if (!(await this.ddl(conn).hasTable(this.table))) return null;
-    const row = await conn.from(this.qualified).where('key', this.key).first();
+    const row = await conn.from(this.qualified).where('key', this.key).select('updated_at').first();
     return row ? String(row.updated_at) : null;
   }
 }
 
 /**
  * Cofre numa key do Redis. Compartilhado entre instâncias (multi-instância nativo).
- * `getClient` é lazy. `head()` devolve o próprio blob (redis get é barato).
+ * `getClient` é lazy. `head()` lê uma key de versão pequena (additive: `<key>:version`),
+ * atualizada a cada write; blobs legados sem a key de versão ainda são reconhecidos
+ * (fallback de leitura do blob + backfill da versão no primeiro poll).
  *
  * ⚠️ Requer Redis com PERSISTÊNCIA (RDB/AOF): num Redis cache-only, um flush apaga o
  * keystore → todos os tokens invalidam. (Há um warning no boot quando o driver é redis.)
@@ -150,6 +153,10 @@ export class RedisKeystoreVault implements KeystoreVault {
     private key = 'authkit:jwks',
   ) {}
 
+  #versionKey(): string {
+    return `${this.key}:version`;
+  }
+
   async read(): Promise<string | null> {
     const client = await this.getClient();
     return (await client.get(this.key)) ?? null;
@@ -157,17 +164,32 @@ export class RedisKeystoreVault implements KeystoreVault {
 
   async write(blob: string): Promise<void> {
     const client = await this.getClient();
-    await client.set(this.key, blob);
+    // Blob + version in one transaction so a poller never sees the new version
+    // while the blob still holds the previous value.
+    const multi = client.multi();
+    multi.set(this.key, blob);
+    multi.set(this.#versionKey(), randomUUID());
+    await multi.exec();
   }
 
   async writeIfAbsent(blob: string): Promise<void> {
     const client = await this.getClient();
-    await client.set(this.key, blob, 'NX');
+    const result = await client.set(this.key, blob, 'NX');
+    if (result === 'OK') await client.set(this.#versionKey(), randomUUID());
   }
 
   async head(): Promise<string | null> {
     const client = await this.getClient();
-    return (await client.get(this.key)) ?? null;
+    const version = await client.get(this.#versionKey());
+    if (version !== null) return version;
+    // Legacy blob written before the additive version key existed: fall back to
+    // the blob once and backfill a version so subsequent polls stay small.
+    const blob = await client.get(this.key);
+    if (blob === null) return null;
+    const token = `legacy:${randomUUID()}`;
+    const set = await client.set(this.#versionKey(), token, 'NX');
+    if (set === 'OK') return token;
+    return (await client.get(this.#versionKey())) ?? token;
   }
 }
 

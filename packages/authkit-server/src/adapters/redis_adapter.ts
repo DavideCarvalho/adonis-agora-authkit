@@ -31,26 +31,34 @@ export class RedisAdapter implements OidcAdapter {
 
   async upsert(id: string, payload: OidcPayload, expiresIn: number): Promise<void> {
     const key = this.#key(id);
-    const multi = this.redis.multi();
-    multi.set(key, JSON.stringify(payload));
+    // Pipeline (not MULTI/EXEC): the artifact and its secondary indexes are independent keys,
+    // and every write carries its own TTL (SET ... PX / PEXPIRE), so the round trip and the
+    // extra transaction commands disappear (4-8 commands -> 1-4 on the wire).
+    const pipe = this.redis.pipeline();
+    const ttlMs = expiresIn ? expiresIn * 1000 : 0;
+    const writeKey = (k: string, value: string) => {
+      if (ttlMs) pipe.set(k, value, 'PX', ttlMs);
+      else pipe.set(k, value);
+    };
+    writeKey(key, JSON.stringify(payload));
 
     if (grantable.has(this.name) && payload.grantId) {
       const gk = this.#grantKey(payload.grantId);
-      multi.rpush(gk, key);
-      if (expiresIn) multi.expire(gk, expiresIn);
+      pipe.rpush(gk, key);
+      if (ttlMs) pipe.pexpire(gk, ttlMs);
     }
     if (payload.userCode) {
-      const uck = this.#userCodeKey(payload.userCode);
-      multi.set(uck, id);
-      if (expiresIn) multi.expire(uck, expiresIn);
+      writeKey(this.#userCodeKey(payload.userCode), id);
     }
     if (this.name === 'Session' && payload.uid) {
-      const uk = this.#uidKey(payload.uid);
-      multi.set(uk, id);
-      if (expiresIn) multi.expire(uk, expiresIn);
+      writeKey(this.#uidKey(payload.uid), id);
     }
-    if (expiresIn) multi.expire(key, expiresIn);
-    await multi.exec();
+    const results = await pipe.exec();
+    if (Array.isArray(results)) {
+      for (const entry of results) {
+        if (Array.isArray(entry) && entry[0]) throw entry[0];
+      }
+    }
   }
 
   async renewSession(id: string, expiresIn: number): Promise<boolean> {
@@ -131,10 +139,15 @@ export class RedisAdapter implements OidcAdapter {
   async revokeByGrantId(grantId: string): Promise<void> {
     const gk = this.#grantKey(grantId);
     const keys = await this.redis.lrange(gk, 0, -1);
-    const multi = this.redis.multi();
-    for (const k of keys) multi.del(k);
-    multi.del(gk);
-    await multi.exec();
+    const pipe = this.redis.pipeline();
+    for (const k of keys) pipe.del(k);
+    pipe.del(gk);
+    const results = await pipe.exec();
+    if (Array.isArray(results)) {
+      for (const entry of results) {
+        if (Array.isArray(entry) && entry[0]) throw entry[0];
+      }
+    }
   }
 
   /**

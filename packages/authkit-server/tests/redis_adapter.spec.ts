@@ -64,6 +64,50 @@ test.group('RedisAdapter', () => {
     assert.deepInclude(await a.findByUid('uid-1'), { uid: 'uid-1' });
   });
 
+  test('upsert usa pipeline com SET PX/PEXPIRE, sem MULTI/EXEC, e preserva TTLs', async ({
+    assert,
+  }) => {
+    const client = new RedisMock();
+    let multiCalls = 0;
+    let pipelineCalls = 0;
+    const originalMulti = (client as any).multi.bind(client);
+    const originalPipeline = (client as any).pipeline.bind(client);
+    (client as any).multi = (...args: unknown[]) => {
+      multiCalls++;
+      return originalMulti(...args);
+    };
+    (client as any).pipeline = (...args: unknown[]) => {
+      pipelineCalls++;
+      return originalPipeline(...args);
+    };
+
+    const at = new RedisAdapter('AccessToken', client as any, 'pipe');
+    await at.upsert('t1', { jti: 't1', grantId: 'G1' }, 60);
+    const session = new RedisAdapter('Session', client as any, 'pipe');
+    await session.upsert('s1', { jti: 's1', uid: 'u1' }, 120);
+    const device = new RedisAdapter('DeviceCode', client as any, 'pipe');
+    await device.upsert('d1', { jti: 'd1', userCode: 'ABCD' }, 600);
+
+    assert.equal(multiCalls, 0);
+    assert.equal(pipelineCalls, 3);
+    assert.isAbove(await client.pttl('pipe:AccessToken:t1'), 59000);
+    assert.isAbove(await client.pttl('pipe:grant:G1'), 59000);
+    assert.isAbove(await client.pttl('pipe:Session:s1'), 119000);
+    assert.isAbove(await client.pttl('pipe:uid:u1'), 119000);
+    assert.isAbove(await client.pttl('pipe:DeviceCode:d1'), 599000);
+    assert.isAbove(await client.pttl('pipe:userCode:ABCD'), 599000);
+    assert.deepInclude(await at.find('t1'), { jti: 't1', grantId: 'G1' });
+    assert.deepInclude(await session.findByUid('u1'), { uid: 'u1' });
+    assert.deepInclude(await device.findByUserCode('ABCD'), { userCode: 'ABCD' });
+  });
+
+  test('upsert sem expiração grava sem TTL', async ({ assert }) => {
+    const client = new RedisMock();
+    const a = new RedisAdapter('Client', client as any, 'no-ttl');
+    await a.upsert('c1', { client_id: 'web' }, 0);
+    assert.equal(await client.ttl('no-ttl:Client:c1'), -1);
+  });
+
   test('findByUserCode encontra DeviceCode pelo userCode', async ({ assert }) => {
     const a = make('DeviceCode');
     await a.upsert('d1', { jti: 'd1', userCode: 'WXYZ' }, 60);
