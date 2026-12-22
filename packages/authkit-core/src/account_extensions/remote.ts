@@ -34,6 +34,8 @@ export const ACCOUNT_EXTENSIONS_TOKEN_TYP = 'agora-account-ext+jwt';
 export const ACCOUNT_EXTENSIONS_WELL_KNOWN = '/.well-known/agora-account-extensions';
 /** `sub` of the token that fetches the manifest (no account involved). */
 export const ACCOUNT_EXTENSIONS_MANIFEST_SUBJECT = 'authkit:account-console';
+/** Budget of one extension's `exportData()`, in ms: it reads everything, so more than a page. */
+export const ACCOUNT_EXPORT_TIMEOUT_MS = 30_000;
 /** Longest lifetime (seconds) a remote-extension token may have. */
 export const ACCOUNT_EXTENSIONS_TOKEN_MAX_TTL = 300;
 
@@ -64,6 +66,8 @@ export interface RemoteExtensionManifest {
   messages: Record<string, Record<string, string>>;
   scriptOrigins: string[];
   pages: RemotePageManifest[];
+  /** It answers the `export` call. Absent from an app on an older authkit. */
+  exportsData?: boolean;
 }
 
 /** What `GET {WELL_KNOWN}` answers. */
@@ -94,6 +98,7 @@ interface RemoteCallBase {
 /** The body of `POST {WELL_KNOWN}`. */
 export type RemoteCall =
   | (RemoteCallBase & { op: 'visible'; pageIds: string[] })
+  | (RemoteCallBase & { op: 'export'; extensionId: string })
   | (RemoteCallBase & {
       op: 'load';
       pageId: string;
@@ -111,6 +116,7 @@ export type RemoteCall =
 export type RemoteCallResponse =
   | { visible: string[] }
   | { view: AccountPageView }
+  | { data: unknown }
   | { result: AccountActionResult }
   | { error: { code: string; message: string } };
 
@@ -137,6 +143,7 @@ export function buildAccountExtensionsManifest(
         ]),
       ),
       scriptOrigins: [...(extension.scriptOrigins ?? [])],
+      ...(typeof extension.exportData === 'function' ? { exportsData: true } : {}),
       pages: extension.pages.map((page) => ({
         id: page.id,
         segment: page.segment,
@@ -246,6 +253,10 @@ export function parseAccountExtensionCall(raw: unknown): RemoteCall | null {
       : [];
     return { ...base, op: 'visible', pageIds };
   }
+  if (raw.op === 'export') {
+    const extensionId = str(raw.extensionId, 64);
+    return extensionId ? { ...base, op: 'export', extensionId } : null;
+  }
   const pageId = str(raw.pageId, 128);
   if (!pageId) return null;
   if (raw.op === 'load') return { ...base, op: 'load', pageId, query: parseQuery(raw.query) };
@@ -282,6 +293,8 @@ export interface RunAccountExtensionCallOptions {
   make: (binding: string) => Promise<any>;
   loadTimeoutMs?: number;
   actionTimeoutMs?: number;
+  /** Budget of `exportData()`. Default {@link ACCOUNT_EXPORT_TIMEOUT_MS}. */
+  exportTimeoutMs?: number;
   now?: () => Date;
   /** Where a throwing extension is reported (never sent to the IdP). */
   log?: (message: string) => void;
@@ -361,6 +374,22 @@ export async function runAccountExtensionCall(
       }),
     );
     return { status: 200, body: { visible: visible.sort() } };
+  }
+
+  if (call.op === 'export') {
+    const extension = extensions.find((entry) => entry.id === call.extensionId);
+    if (!extension?.exportData) return err(404, 'not_found', 'This extension exports nothing.');
+    try {
+      const data = await within(
+        extension.exportData({ ...base, query: {} }),
+        options.exportTimeoutMs ?? ACCOUNT_EXPORT_TIMEOUT_MS,
+        'exportData()',
+      );
+      return { status: 200, body: { data: data ?? null } };
+    } catch (error) {
+      log(`authkit: account extension "${call.extensionId}" exportData() failed: ${String(error)}`);
+      return err(502, 'export_failed', 'The data could not be exported.');
+    }
   }
 
   const page = pages.get(call.pageId);

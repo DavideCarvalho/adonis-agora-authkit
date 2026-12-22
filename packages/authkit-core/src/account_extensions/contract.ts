@@ -274,6 +274,12 @@ export interface AccountExtension {
   /** https origins its `component` blocks may load scripts from (`'https://js.stripe.com'`). */
   scriptOrigins?: readonly string[];
   pages: readonly AccountPage[];
+  /**
+   * What this package keeps about the account, for the "download my data" export (LGPD/GDPR). JSON,
+   * no secrets, and everything it has: `ctx` carries no organization, page or query. `null` when
+   * there is nothing. A failure is reported in the export, never hidden.
+   */
+  exportData?(ctx: AccountExtensionContext): Promise<unknown>;
 }
 
 /** The registry bound at {@link ACCOUNT_EXTENSIONS_BINDING}. */

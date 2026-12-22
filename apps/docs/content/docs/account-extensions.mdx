@@ -280,6 +280,30 @@ Organizations 50) and the visible extension pages (100 and up by default), group
 billing, AI and content. Translate an extension's texts with your own `i18n.messages`: your keys
 win over the package's.
 
+## Data in the account export
+
+"Download my data" in the console exports what authkit keeps. Add `exportData` to your extension and what your package keeps goes with it:
+
+```ts title="providers/billing_provider.ts"
+registry.register({
+  id: 'billing',
+  contract: 1,
+  pages: [/* … */],
+  async exportData(ctx) {
+    return { invoices: await Invoice.query().where('userId', ctx.subject.id) }
+  },
+})
+```
+
+- Return JSON, without secrets, with everything the account has in every organization: `ctx.activeOrg` is `null` here. Return `null` when there is nothing.
+- Turning the extension's pages off in `accountConsole.extensions` does not leave its data out.
+- It works the same in an app behind the IdP, with `accountConsole.remote`.
+- It has 30 seconds. An extension that fails, or an app that cannot be reached, is listed in the export's `incomplete`, so the person knows to ask again. The error itself is only logged.
+
+The file then has `extensions: [{ id, app, data }]`, where `app` is the client id of the app the data came from, or `null` for this one.
+
+With `accountLifecycle: { durable: true }` the export runs in a worker. If that process does not mount the console routes, it cannot reach the remote apps and lists them in `incomplete`.
+
 ## Pages from an app that signs in elsewhere
 
 When the IdP (authkit-server) runs in one app and billing, files or agents run in another app that

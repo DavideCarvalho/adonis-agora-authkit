@@ -37,6 +37,7 @@ export type {
   RunAccountExtensionCallOptions,
 } from './src/account_extensions/remote.js';
 export {
+  ACCOUNT_EXPORT_TIMEOUT_MS,
   ACCOUNT_EXTENSIONS_MANIFEST_SUBJECT,
   ACCOUNT_EXTENSIONS_SCOPE,
   ACCOUNT_EXTENSIONS_TOKEN_MAX_TTL,

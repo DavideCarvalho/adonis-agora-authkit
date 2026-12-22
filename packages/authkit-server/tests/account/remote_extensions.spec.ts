@@ -15,7 +15,9 @@ import {
   generateKeyPair,
   jwtVerify,
 } from 'jose';
+import { collectExtensionData } from '../../src/account/export_data.js';
 import { apiPage, postAction, showPage } from '../../src/account/http.js';
+import { resetAccountExtensionRegistry } from '../../src/account/mount.js';
 import { AccountExtensionRegistryImpl } from '../../src/account/registry.js';
 import {
   RemoteAccountExtensions,
@@ -475,5 +477,122 @@ test.group('remote account extensions | IdP console', (group) => {
     assert.equal(server.contract, base.contract);
     assert.deepEqual(server.blockKinds, base.blockKinds);
     assert.instanceOf(server, BaseAccountExtensionRegistry);
+  });
+});
+
+test.group('account export | data of the extensions', (group) => {
+  group.each.teardown(() => resetAccountConsoleState());
+
+  const ana = { id: 'acc-1', email: 'ana@example.com', name: 'Ana', globalRoles: ['member'] };
+  const exporting = (
+    id: string,
+    exportData?: AccountExtension['exportData'],
+  ): AccountExtension => ({
+    id,
+    contract: 1,
+    pages: [{ id: `${id}.page`, segment: id, title: id, load: async () => ({ blocks: [] }) }],
+    ...(exportData ? { exportData } : {}),
+  });
+  const collect = (config = {}) =>
+    collectExtensionData(ana as never, { accountConsole: config, locale: 'pt-BR' } as never, {
+      make: async () => null,
+      log: () => {},
+    });
+
+  test('joins what this app and the apps behind the IdP keep, each with its own subject', async ({
+    assert,
+  }) => {
+    const seen: unknown[] = [];
+    const facts = async (ctx: any) => {
+      seen.push([ctx.subject.id, ctx.activeOrg, ctx.account.email]);
+      return { of: ctx.subject.id };
+    };
+    await idpWith({
+      local: [exporting('files', facts), exporting('silent')],
+      // The same package in the app too: both have data, so both are there.
+      extensions: [exporting('files', facts), exporting('agent', async () => null)],
+    });
+    assert.deepEqual(await collect(), {
+      extensions: [
+        { id: 'files', app: 'app', data: { of: 'm-acc-1' } },
+        { id: 'files', app: null, data: { of: 'acc-1' } },
+      ],
+      incomplete: [],
+    });
+    assert.deepEqual(
+      seen.map((entry: any) => entry[1]),
+      [null, null],
+    );
+  });
+
+  test('says what is missing: a failure here, one in the app, an app never reached', async ({
+    assert,
+  }) => {
+    const fails = async () => {
+      throw new Error('db password leaked');
+    };
+    await idpWith({ local: [exporting('files', fails)], extensions: [exporting('agent', fails)] });
+    const partial = await collect();
+    assert.deepEqual(partial, {
+      extensions: [],
+      incomplete: [
+        { id: 'agent', app: 'app' },
+        { id: 'files', app: null },
+      ],
+    });
+    assert.notInclude(JSON.stringify(partial), 'password');
+
+    let down = true;
+    await idpWith({ extensions: [exporting('agent', async () => 1)], down: () => down });
+    assert.deepEqual((await collect()).incomplete, [{ id: null, app: 'app' }]);
+    // Back up: the export itself tries again.
+    down = false;
+    assert.deepEqual(await collect(), {
+      extensions: [{ id: 'agent', app: 'app', data: 1 }],
+      incomplete: [],
+    });
+  });
+
+  test('a process without the console asks its own extensions, and names the apps it cannot', async ({
+    assert,
+    cleanup,
+  }) => {
+    resetAccountConsoleState();
+    const registry = new AccountExtensionRegistryImpl({ production: () => false });
+    registry.register(exporting('files', async (ctx) => ctx.locale));
+    resetAccountExtensionRegistry(registry);
+    cleanup(() => resetAccountExtensionRegistry());
+    const answer = await collect({ remote: [{ clientId: 'app', url: 'https://app.test' }] });
+    assert.deepEqual(answer, {
+      extensions: [{ id: 'files', app: null, data: 'pt-BR' }],
+      incomplete: [{ id: null, app: 'app' }],
+    });
+  });
+
+  test('turning the pages of an extension off does not leave its data out', async ({ assert }) => {
+    await idpWith({ local: [exporting('files', async () => 1)], extensions: [] });
+    setAccountConsoleState({ overrides: { files: false } });
+    assert.deepEqual((await collect({ extensions: { files: false } })).extensions, [
+      { id: 'files', app: null, data: 1 },
+    ]);
+  });
+
+  test('an app that exports nothing is never asked, and an unknown id is a 404', async ({
+    assert,
+  }) => {
+    const requests: string[] = [];
+    await idpWith({ extensions: [exporting('agent')], requests });
+    await collect();
+    assert.deepEqual(requests, ['GET https://app.test/.well-known/agora-account-extensions']);
+    const call = parseAccountExtensionCall({
+      op: 'export',
+      extensionId: 'agent',
+      account: { id: 'acc-1' },
+    })!;
+    const answer = await runAccountExtensionCall([exporting('agent')], call, {
+      make: async () => null,
+    });
+    assert.equal(answer.status, 404);
+    assert.isNull(parseAccountExtensionCall({ op: 'export', account: { id: 'acc-1' } }));
   });
 });
