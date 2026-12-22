@@ -1,4 +1,5 @@
 import {
+  ACCOUNT_EXPORT_TIMEOUT_MS,
   ACCOUNT_EXTENSION_CONTRACT,
   ACCOUNT_EXTENSIONS_MANIFEST_SUBJECT,
   ACCOUNT_EXTENSIONS_SCOPE,
@@ -315,6 +316,21 @@ export class RemoteAccountExtensions {
         pages: (Array.isArray(remote?.pages) ? remote.pages : []).map((page) =>
           this.#toPage(source, page),
         ),
+        ...(remote?.exportsData === true
+          ? {
+              exportData: async (ctx: AccountExtensionContext) => {
+                const payload = (await this.#call(
+                  source,
+                  { ...this.#base(source, ctx), op: 'export', extensionId: remote.id },
+                  ACCOUNT_EXPORT_TIMEOUT_MS,
+                )) as { data?: unknown } | null;
+                if (!payload || !('data' in payload)) {
+                  throw new Error('the app answered the export without data');
+                }
+                return payload.data;
+              },
+            }
+          : {}),
       };
       try {
         if (typeof remote?.contract === 'number' && remote.contract > ACCOUNT_EXTENSION_CONTRACT) {
@@ -451,6 +467,23 @@ export class RemoteAccountExtensions {
       },
       actions,
     };
+  }
+
+  /** Each app with its extensions, for the data export. `reached: false` = no manifest yet. */
+  async sources(): Promise<
+    Array<{ clientId: string; extensions: readonly AccountExtension[]; reached: boolean }>
+  > {
+    // An app that was down at boot gets one more chance before the export says it is missing.
+    await Promise.all(
+      this.#entries.map((entry) =>
+        entry.fetchedAt === 0 ? this.#refresh(entry) : Promise.resolve(),
+      ),
+    );
+    return this.#entries.map((entry) => ({
+      clientId: entry.source.clientId,
+      extensions: entry.extensions,
+      reached: entry.fetchedAt !== 0,
+    }));
   }
 
   /** Every remote extension currently known (for the message catalogs). */

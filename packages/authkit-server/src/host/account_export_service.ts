@@ -1,3 +1,9 @@
+import { getBootedApp } from '../../services/booted_app.js';
+import {
+  type AccountExportExtension,
+  type AccountExportExtensions,
+  collectExtensionData,
+} from '../account/export_data.js';
 import {
   supportsOrganizations,
   supportsPasskeys,
@@ -52,6 +58,13 @@ export interface AccountExport {
     slug: string;
     role: string;
   }>;
+  /**
+   * What the packages with pages in the account console keep about the account (`exportData()` of an
+   * account extension), here and in the apps behind `accountConsole.remote`.
+   */
+  extensions: AccountExportExtension[];
+  /** Packages or apps whose data could not be read this time, so it is missing above. */
+  incomplete: AccountExportExtensions['incomplete'];
 }
 
 /** Limite de eventos de audit incluídos no export (evita payloads gigantes). */
@@ -176,6 +189,10 @@ export class AccountExportService {
       }
     }
 
+    const collected = await collectExtensionData(account, cfg, {
+      make: (binding) => getBootedApp().container.make(binding as never),
+    });
+
     return {
       exportVersion: 1,
       exportedAt: new Date().toISOString(),
@@ -192,6 +209,8 @@ export class AccountExportService {
       passkeys,
       auditLog,
       organizations,
+      extensions: collected.extensions,
+      incomplete: collected.incomplete,
     };
   }
 }

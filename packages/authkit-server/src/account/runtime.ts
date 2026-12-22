@@ -84,6 +84,11 @@ export function setAccountConsoleState(next: Partial<ConsoleState>): void {
   state = { ...state, ...next };
 }
 
+/** What the data export asks: this process's extensions and the apps behind `remote`. */
+export function accountExportState(): Pick<ConsoleState, 'registry' | 'remote' | 'overrides'> {
+  return state;
+}
+
 /** The served extension pages. */
 export function accountExtensionPages(): readonly RegisteredAccountPage[] {
   if (!state.remote) return state.pages;

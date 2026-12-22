@@ -386,6 +386,8 @@ test.group('AccountExportService (portabilidade LGPD/GDPR)', (group) => {
     assert.isNotNull(payload);
     const data = payload!;
 
+    // Sem extensões no console: nada a mais, e nada faltando.
+    assert.deepEqual([data.extensions, data.incomplete], [[], []]);
     // Perfil.
     assert.equal(data.profile.id, acc.id);
     assert.equal(data.profile.email, 'me@acme.test');
