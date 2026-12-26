@@ -124,7 +124,7 @@
     "@adonis-agora/authkit-core": "workspace:*",
     "@adonis-agora/filter": "^1.0.1",
     "@simplewebauthn/browser": "14.2.0",
-    "@simplewebauthn/server": "14.2.0",
+    "@simplewebauthn/server": "14.2.1",
     "jose": "6.3.1",
     "koa": "3.3.0",
     "koa-mount": "4.2.0",
