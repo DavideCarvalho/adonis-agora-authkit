@@ -146,7 +146,7 @@ catalogs:
     "@tanstack/react-query": "5.108.9"
     "@tanstack/react-table": "9.3.7"
     "@hookform/resolvers": "7.0.26"
-    "react-hook-form": "7.91.0"
+    "react-hook-form": "7.94.0"
     "react-error-boundary": "6.1.7"
     "react-i18next": "18.0.4"
     "react-day-picker": "10.0.3"
