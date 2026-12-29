@@ -100,7 +100,7 @@
     "@types/node": "catalog:adonis",
     "ioredis-mock": "8.13.1",
     "tempura": "1.0.1",
-    "testcontainers": "12.2.3",
+    "testcontainers": "12.2.4",
     "typescript": "catalog:frontend"
   }
 }
