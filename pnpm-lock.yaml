@@ -246,8 +246,8 @@ catalogs:
       specifier: 4.3.5
       version: 4.3.5
     '@tanstack/react-query':
-      specifier: 5.108.10
-      version: 5.108.10
+      specifier: 5.108.11
+      version: 5.108.11
     '@types/react':
       specifier: 19.3.4
       version: 19.3.4
@@ -545,7 +545,7 @@ importers:
         version: 0.5.7
       '@tanstack/react-query':
         specifier: catalog:frontend
-        version: 5.108.10(@types/react@19.3.4)(react@19.3.1)
+        version: 5.108.11(@types/react@19.3.4)(react@19.3.1)
       '@types/node':
         specifier: catalog:adonis
         version: 26.6.12
@@ -706,7 +706,7 @@ importers:
         version: 0.5.7
       '@tanstack/react-query':
         specifier: catalog:frontend
-        version: 5.108.10(@types/react@19.3.4)(react@19.3.1)
+        version: 5.108.11(@types/react@19.3.4)(react@19.3.1)
       '@types/better-sqlite3':
         specifier: 9.6.0
         version: 9.6.0
@@ -3630,11 +3630,11 @@ packages:
     engines: {node: '>=20.12.0'}
     hasBin: true
 
-  '@tanstack/query-core@5.108.10':
-    resolution: {integrity: sha512-/zvNRtTcdAwooC1zwUYbKBGS+/hEb2cBDqYK7fNjVIa4MiNlURN6LL4Eagb3ZQexJoIGcgSq8j2rW4SyFMFGEg==}
+  '@tanstack/query-core@5.108.11':
+    resolution: {integrity: sha512-+sNEl9tmsH9Zb2uQYH72ykLzINthofxFpaJP0F4vXpER7ok+EDXeJDq4bv50rMEpADd/RsTWuVkFecUOmnfbhQ==}
 
-  '@tanstack/react-query@5.108.10':
-    resolution: {integrity: sha512-HkZpBMJxoi8ueAC2Zyz3QjcOIB6I0S6F2fkF07tH4M0SigD84rr+5VrIcavhfXgP9ihm67RE8WOiP53EpgzM6w==}
+  '@tanstack/react-query@5.108.11':
+    resolution: {integrity: sha512-ehgquVaqgCi8s+HfFvqKx/EZkiO3+RdO969OsdRI5EyIN1jiHXRGymWcGyOapIaP+573eNsqOaNwzprciAKJNg==}
     peerDependencies:
       '@types/react': ^18 || ^19
       react: ^18 || ^19
@@ -9394,11 +9394,11 @@ snapshots:
 
   '@tanstack/intent@0.5.7': {}
 
-  '@tanstack/query-core@5.108.10': {}
+  '@tanstack/query-core@5.108.11': {}
 
-  '@tanstack/react-query@5.108.10(@types/react@19.3.4)(react@19.3.1)':
+  '@tanstack/react-query@5.108.11(@types/react@19.3.4)(react@19.3.1)':
     dependencies:
-      '@tanstack/query-core': 5.108.10
+      '@tanstack/query-core': 5.108.11
       react: 19.3.1
     optionalDependencies:
       '@types/react': 19.3.4
