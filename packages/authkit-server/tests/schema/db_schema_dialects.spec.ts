@@ -95,7 +95,7 @@ const dialects: Dialect[] = [
         user: 'root',
         password: 'pw',
         database: 'app',
-        // mysql2 >= 3.27 asks for this to log in without TLS; the server is a local throwaway container.
+        // mysql2 >= 3.26 asks for this to log in without TLS; the server is a local throwaway container.
         allowPublicKeyRetrieval: true,
       },
     }),
