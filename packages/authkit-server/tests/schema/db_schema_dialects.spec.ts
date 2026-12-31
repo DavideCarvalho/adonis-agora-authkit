@@ -81,7 +81,7 @@ const dialects: Dialect[] = [
     name: 'mysql',
     defaultSchema: 'app',
     start: () =>
-      new GenericContainer('mysql:8.4')
+      new GenericContainer('mysql:26.10')
         .withEnvironment({ MYSQL_ROOT_PASSWORD: 'pw', MYSQL_DATABASE: 'app' })
         .withExposedPorts(3306)
         .withWaitStrategy(Wait.forLogMessage(/ready for connections.*port: 3306/))
