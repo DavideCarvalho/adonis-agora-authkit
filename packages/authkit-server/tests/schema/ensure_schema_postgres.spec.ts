@@ -54,7 +54,7 @@ test.group('ensureAuthkitSchema | Postgres', (group) => {
 
   group.setup(async () => {
     if (!DOCKER) return;
-    container = await new GenericContainer('postgres:16-alpine')
+    container = await new GenericContainer('postgres:19-alpine')
       .withEnvironment({ POSTGRES_PASSWORD: 'pw' })
       .withExposedPorts(5432)
       .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2))

@@ -54,7 +54,7 @@ const dialects: Dialect[] = [
     name: 'postgres',
     defaultSchema: 'public',
     start: () =>
-      new GenericContainer('postgres:16-alpine')
+      new GenericContainer('postgres:19-alpine')
         .withEnvironment({ POSTGRES_PASSWORD: 'pw' })
         .withExposedPorts(5432)
         .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2))
