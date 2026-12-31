@@ -1,5 +1,11 @@
 # @adonis-agora/authkit-server
 
+## 1.4.1
+
+### Patch Changes
+
+- [#666](https://github.com/DavideCarvalho/adonis-agora-authkit/pull/666) [`7a7cf6b`](https://github.com/DavideCarvalho/adonis-agora-authkit/commit/7a7cf6b6e70305c8f187848e107c10f25b507908) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - Update `oidc-provider` to 9.16.4 and `koa` to 3.3.1.
+
 ## 1.4.0
 
 ### Minor Changes
