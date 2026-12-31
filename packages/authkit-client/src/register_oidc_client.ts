@@ -91,11 +91,7 @@ export interface OidcClientRoutes {
  * overrides, falling back to the authkit-server defaults on the issuer origin.
  */
 type IssuerPage =
-  | 'accountUri'
-  | 'accountHomeUri'
-  | 'adminUri'
-  | 'forgotPasswordUri'
-  | 'resetPasswordUri';
+  'accountUri' | 'accountHomeUri' | 'adminUri' | 'forgotPasswordUri' | 'resetPasswordUri';
 
 const ISSUER_PAGE_DEFAULTS: Record<IssuerPage, string> = {
   accountUri: '/account',

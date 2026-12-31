@@ -87,7 +87,7 @@
   },
   "devDependencies": {
     "@adonis-agora/authkit-server": "workspace:*",
-    "@adonis-agora/resilience": "0.4.3",
+    "@adonis-agora/resilience": "1.1.3",
     "@adonisjs/auth": "catalog:adonis",
     "@adonisjs/core": "catalog:adonis",
     "@adonisjs/lucid": "catalog:adonis",
@@ -98,7 +98,7 @@
     "@poppinss/ts-exec": "catalog:",
     "@tanstack/intent": "0.5.7",
     "@types/node": "catalog:adonis",
-    "ioredis-mock": "8.13.1",
+    "ioredis-mock": "9.0.0",
     "tempura": "1.0.1",
     "testcontainers": "12.2.4",
     "typescript": "catalog:frontend"

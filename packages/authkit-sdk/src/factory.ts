@@ -5,8 +5,7 @@ import { createRemoteAuthkit } from './remote_driver.js';
 import type { Authkit } from './types.js';
 
 export type CreateAuthkitOptions =
-  | ({ mode: 'remote' } & RemoteOptions)
-  | ({ mode: 'embedded' } & EmbeddedOptions);
+  ({ mode: 'remote' } & RemoteOptions) | ({ mode: 'embedded' } & EmbeddedOptions);
 
 /**
  * Creates an AuthKit backend SDK over the Admin API. Pick a driver via `mode`:

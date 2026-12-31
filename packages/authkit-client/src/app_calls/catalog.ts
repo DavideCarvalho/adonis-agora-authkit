@@ -13,9 +13,7 @@
 
 /** Where the catalog comes from. See the module doc. */
 export type AppCatalogSource =
-  | 'authz'
-  | false
-  | (() => readonly string[] | Promise<readonly string[]>);
+  'authz' | false | (() => readonly string[] | Promise<readonly string[]>);
 
 /** Default path of the publish endpoint, on the issuer's origin. */
 export const APP_CATALOG_PATH = '/api/apps/catalog';

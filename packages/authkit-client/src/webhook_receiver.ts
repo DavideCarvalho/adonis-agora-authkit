@@ -78,8 +78,7 @@ export type WebhookRejection = 'signature' | 'malformed' | 'expired' | 'replay';
 
 /** The verdict of {@link verifyAuthkitWebhook}. */
 export type WebhookVerification =
-  | { ok: true; event: AuthkitWebhookEvent }
-  | { ok: false; reason: WebhookRejection };
+  { ok: true; event: AuthkitWebhookEvent } | { ok: false; reason: WebhookRejection };
 
 /** In-memory replay store: ids live for their TTL, at most `max` at a time. */
 export function memoryReplayStore(max = 10_000): WebhookReplayStore {

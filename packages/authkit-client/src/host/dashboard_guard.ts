@@ -18,9 +18,7 @@ export interface DashboardGuardOptions {
 
 /** What {@link authkitDashboardAuthorize} answers: the shared console `authorize` result. */
 export type DashboardGuardResult =
-  | boolean
-  | { allowed: false; reason: 'unauthenticated' }
-  | { redirectTo: string };
+  boolean | { allowed: false; reason: 'unauthenticated' } | { redirectTo: string };
 
 /**
  * Core predicate behind {@link authkitDashboardAuthorize}: authenticated (a resolvable authkit

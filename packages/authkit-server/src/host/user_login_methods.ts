@@ -109,8 +109,7 @@ export function parseUserLoginMethodsPayload(body: unknown): ParsedUserLoginMeth
 }
 
 export type ParsedUserLoginMethodsPayload =
-  | { ok: true; value: UserLoginMethods }
-  | { ok: false; error: string };
+  { ok: true; value: UserLoginMethods } | { ok: false; error: string };
 
 // ---------------------------------------------------------------------------
 // Resolver puro — interseção global × por-usuário
