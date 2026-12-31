@@ -33,8 +33,7 @@ export type ConsoleAuthorize =
 
 /** The normalized outcome of a `ConsoleAuthorize` call. */
 export type ConsoleAuthorizeDecision =
-  | { allowed: true }
-  | { allowed: false; status: 401 | 403; redirectTo?: string };
+  { allowed: true } | { allowed: false; status: 401 | 403; redirectTo?: string };
 
 function isAuthorizerClass(value: unknown): value is ConsoleAuthorizerClass {
   return (

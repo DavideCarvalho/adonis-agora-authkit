@@ -292,5 +292,4 @@ export interface AccountExtensionRegistry {
 
 /** Host controls for one extension (`accountConsole.extensions` in `config/authkit.ts`). */
 export type AccountExtensionOverride =
-  | false
-  | { pages?: Record<string, false | { segment?: string; order?: number }> };
+  false | { pages?: Record<string, false | { segment?: string; order?: number }> };

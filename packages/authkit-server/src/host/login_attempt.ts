@@ -166,8 +166,7 @@ export type AccountStatusReason = 'disabled' | 'password_expired' | 'account_exp
 
 /** Resultado do gate de status de conta. Discriminado por `allowed`. */
 export type LoginAllowedResult =
-  | { allowed: true }
-  | { allowed: false; reason: AccountStatusReason };
+  { allowed: true } | { allowed: false; reason: AccountStatusReason };
 
 /**
  * Subconjunto de {@link ResolvedServerConfig} que o gate de status precisa: o

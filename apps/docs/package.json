@@ -6,15 +6,14 @@
   "scripts": {
     "build": "next build",
     "dev": "next dev",
-    "start": "next start",
-    "postinstall": "fumadocs-mdx"
+    "start": "next start"
   },
   "dependencies": {
-    "fumadocs-core": "16.20.6",
-    "fumadocs-mdx": "15.6.6",
-    "fumadocs-ui": "16.20.6",
+    "fumadocs-core": "17.0.8",
+    "fumadocs-mdx": "16.1.7",
+    "fumadocs-ui": "17.0.8",
     "lucide-react": "catalog:frontend",
-    "next": "16.5.1",
+    "next": "16.5.3",
     "react": "catalog:frontend",
     "react-dom": "catalog:frontend"
   },

@@ -31,12 +31,7 @@ const LAST_LOGIN_METHOD_MAX_AGE = 365 * 24 * 60 * 60;
  * provedor/método para a tela destacar o botão certo entre vários.
  */
 export type LastLoginMethod =
-  | 'password'
-  | 'magic_link'
-  | 'otp'
-  | 'passkey'
-  | `social:${string}`
-  | `custom:${string}`;
+  'password' | 'magic_link' | 'otp' | 'passkey' | `social:${string}` | `custom:${string}`;
 
 const FIXED_METHODS = new Set(['password', 'magic_link', 'otp', 'passkey']);
 /** Ids de provedor/método: mesmo formato curto que vai em rota/config. */

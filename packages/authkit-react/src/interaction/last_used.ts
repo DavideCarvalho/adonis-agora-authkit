@@ -13,12 +13,7 @@
  * para destacar o botão certo entre vários.
  */
 export type LastLoginMethod =
-  | 'password'
-  | 'magic_link'
-  | 'otp'
-  | 'passkey'
-  | `social:${string}`
-  | `custom:${string}`;
+  'password' | 'magic_link' | 'otp' | 'passkey' | `social:${string}` | `custom:${string}`;
 
 /**
  * `true` se `lastUsed` (a prop `lastUsedLoginMethod`) é um dos `methods`. Aceita
